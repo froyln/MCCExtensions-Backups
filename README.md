@@ -17,9 +17,7 @@
 
 ## Installation
 
-```bash
-java -jar mccextensions.jar install backups
-```
+Download `backups-<version>.jar` from [Releases](https://github.com/froyln/MCCExtensions-Backups/releases), copy it into `mccextensions/extensions/`, and restart the server.
 
 ## License
 
