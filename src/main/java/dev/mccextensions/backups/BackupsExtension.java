@@ -1,0 +1,209 @@
+package dev.mccextensions.backups;
+
+import dev.mccextensions.api.Extension;
+import dev.mccextensions.api.ExtensionContext;
+import dev.mccextensions.api.WorldContext;
+import dev.mccextensions.api.command.CommandCompletions;
+import dev.mccextensions.api.command.CommandSpec;
+import dev.mccextensions.api.command.TextComponent;
+import dev.mccextensions.api.rule.RuleCategoryTag;
+import dev.mccextensions.api.rule.RuleDefinition;
+import dev.mccextensions.api.rule.RuleHandle;
+import dev.mccextensions.api.rule.ValidationResult;
+
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+public final class BackupsExtension implements Extension {
+    private static final DateTimeFormatter SLOT_FMT =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+
+    private ExtensionContext ctx;
+    private Path backupsDir;
+    private volatile String levelName = "world";
+    private RuleHandle<Integer> autoIntervalMinutes;
+    private RuleHandle<Integer> maxSlots;
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+
+    @Override
+    public void onInitialize(ExtensionContext ctx) throws Exception {
+        this.ctx = ctx;
+        this.backupsDir = ctx.dataDirectory().resolve("slots");
+        Files.createDirectories(backupsDir);
+
+        this.autoIntervalMinutes = ctx.rules().register(RuleDefinition.integer("backupAutoIntervalMinutes", 0)
+                .desc("Automatic backup interval in minutes (0 disables automatic backups)")
+                .categories(RuleCategoryTag.FEATURE)
+                .tags("backups")
+                .options(0, 30, 60, 180, 360)
+                .validator((c, v) -> v >= 0 && v <= 10080
+                        ? ValidationResult.accept()
+                        : ValidationResult.reject("Must be 0..10080 minutes"))
+                .build());
+
+        this.maxSlots = ctx.rules().register(RuleDefinition.integer("backupMaxSlots", 5)
+                .desc("Maximum backup slots retained before pruning oldest")
+                .categories(RuleCategoryTag.FEATURE)
+                .tags("backups")
+                .options(3, 5, 10, 20)
+                .validator((c, v) -> v >= 1 && v <= 100
+                        ? ValidationResult.accept()
+                        : ValidationResult.reject("Must be 1..100"))
+                .build());
+
+        ctx.commands().register(CommandSpec.builder("backup")
+                .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>")
+                .requiredOpLevel(2)
+                .completer(c -> {
+                    if (c.args().length <= 1) {
+                        String p = c.args().length == 0 ? "" : c.args()[0];
+                        return CommandCompletions.matchingPrefix(p, "make", "list", "info", "delete", "restore");
+                    }
+                    if (c.args().length == 2 && ("info".equalsIgnoreCase(c.args()[0])
+                            || "delete".equalsIgnoreCase(c.args()[0])
+                            || "restore".equalsIgnoreCase(c.args()[0]))) {
+                        return CommandCompletions.matchingPrefix(c.args()[1], listSlotNames());
+                    }
+                    if (c.args().length == 3 && "restore".equalsIgnoreCase(c.args()[0])) {
+                        return CommandCompletions.matchingPrefix(c.args()[2], "confirm");
+                    }
+                    return Collections.emptyList();
+                })
+                .executor(c -> {
+                    if (c.args().length == 0 || "list".equalsIgnoreCase(c.args()[0])) {
+                        List<String> slots = listSlotNames();
+                        if (slots.isEmpty()) {
+                            c.sender().sendMessage("[Backups] No backups available.");
+                        } else {
+                            c.sender().sendMessage("[Backups] Slots (" + slots.size() + "/" + maxSlots.get() + "): " + String.join(", ", slots));
+                        }
+                        return;
+                    }
+                    String sub = c.args()[0];
+                    if ("make".equalsIgnoreCase(sub)) {
+                        String comment = c.args().length > 1 ? String.join(" ", java.util.Arrays.copyOfRange(c.args(), 1, c.args().length)) : "";
+                        String slot = makeBackup(comment);
+                        c.sender().sendMessage("[Backups] Created backup slot: " + slot);
+                    } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
+                        Path zip = resolveSlot(c.args()[1]);
+                        if (!Files.isRegularFile(zip)) {
+                            c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
+                            return;
+                        }
+                        Path commentFile = backupsDir.resolve(c.args()[1] + ".txt");
+                        String comment = Files.isRegularFile(commentFile)
+                                ? new String(Files.readAllBytes(commentFile), StandardCharsets.UTF_8).trim()
+                                : "(none)";
+                        c.sender().sendMessage("[Backups] " + c.args()[1] + " size=" + Files.size(zip) + " bytes, comment=" + comment);
+                    } else if ("delete".equalsIgnoreCase(sub) && c.args().length >= 2) {
+                        Path zip = resolveSlot(c.args()[1]);
+                        boolean deleted = Files.deleteIfExists(zip);
+                        Files.deleteIfExists(backupsDir.resolve(c.args()[1] + ".txt"));
+                        c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
+                    } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 3 && "confirm".equalsIgnoreCase(c.args()[2])) {
+                        Path zip = resolveSlot(c.args()[1]);
+                        if (!Files.isRegularFile(zip)) {
+                            c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
+                            return;
+                        }
+                        if (ctx.lifecycle().isManagedByExternalSupervisor()) {
+                            c.sender().sendMessage("[Backups] Live restore is disabled under MCDReforged. Stop the server and run: java -jar mccextensions.jar backup-apply");
+                            return;
+                        }
+                        ctx.messages().broadcast(TextComponent.plain("[Backups] Staging restore of slot " + c.args()[1] + "; restarting server..."), "backups");
+                        ctx.lifecycle().requestStagedRestore(zip, levelName, true);
+                    } else {
+                        c.sender().sendMessage("Usage: /backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>");
+                    }
+                })
+                .build());
+    }
+
+    @Override
+    public void onWorldsLoaded(WorldContext context) {
+        this.levelName = context.levelName();
+    }
+
+    public String makeBackup(String comment) throws Exception {
+        if (!busy.compareAndSet(false, true)) {
+            throw new IllegalStateException("A backup operation is already in progress");
+        }
+        try {
+            String slotId = "slot-" + SLOT_FMT.format(Instant.now());
+            Path targetZip = backupsDir.resolve(slotId + ".zip");
+            int suffix = 1;
+            while (Files.exists(targetZip)) {
+                slotId = "slot-" + SLOT_FMT.format(Instant.now()) + "-" + (suffix++);
+                targetZip = backupsDir.resolve(slotId + ".zip");
+            }
+            Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
+            final Path finalTmp = tmpZip;
+            ctx.worldSave().withConsistentSnapshot(worldDir -> zipDirectory(worldDir, finalTmp));
+            Files.move(tmpZip, targetZip);
+            if (comment != null && !comment.trim().isEmpty()) {
+                Files.write(backupsDir.resolve(slotId + ".txt"), comment.trim().getBytes(StandardCharsets.UTF_8));
+            }
+            pruneOldSlots();
+            return slotId;
+        } finally {
+            busy.set(false);
+        }
+    }
+
+    public List<String> listSlotNames() {
+        List<String> out = new ArrayList<>();
+        try (Stream<Path> s = Files.list(backupsDir)) {
+            s.filter(p -> p.getFileName().toString().endsWith(".zip"))
+             .map(p -> p.getFileName().toString().replace(".zip", ""))
+             .sorted(Comparator.reverseOrder())
+             .forEach(out::add);
+        } catch (IOException ignored) {
+        }
+        return out;
+    }
+
+    private Path resolveSlot(String slotId) {
+        Path p = backupsDir.resolve(slotId + ".zip").normalize();
+        if (!p.startsWith(backupsDir.normalize())) {
+            throw new SecurityException("Invalid slot name: " + slotId);
+        }
+        return p;
+    }
+
+    private void pruneOldSlots() throws IOException {
+        List<String> slots = listSlotNames();
+        int limit = maxSlots.get();
+        for (int i = limit; i < slots.size(); i++) {
+            Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"));
+            Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".txt"));
+        }
+    }
+
+    private static void zipDirectory(Path sourceDir, Path zipOut) throws IOException {
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipOut.toFile()));
+             Stream<Path> walk = Files.walk(sourceDir)) {
+            for (Path p : (Iterable<Path>) walk::iterator) {
+                if (Files.isDirectory(p)) continue;
+                if ("session.lock".equals(p.getFileName().toString())) continue;
+                String rel = sourceDir.relativize(p).toString().replace('\\', '/');
+                zos.putNextEntry(new ZipEntry(rel));
+                Files.copy(p, zos);
+                zos.closeEntry();
+            }
+        }
+    }
+}

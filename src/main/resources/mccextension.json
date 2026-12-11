@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "${id}",
+  "name": "${name}",
+  "version": "${version}",
+  "description": "${description}",
+  "authors": ["${author}"],
+  "license": "MIT",
+  "javaVersion": 8,
+  "entrypoint": "dev.mccextensions.backups.BackupsExtension",
+  "apiVersion": "^1.0.0",
+  "capabilities": {
+    "required": ["carpet.rules", "commands", "world.save", "scheduler"],
+    "optional": []
+  },
+  "adapters": {
+    "kisde-carpet-1.12.2": ">=1.0.0 <2.0.0"
+  },
+  "dependencies": { "required": {}, "optional": {} },
+  "conflicts": [],
+  "exclusiveSlots": []
+}

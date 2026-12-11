@@ -1,0 +1,58 @@
+package dev.mccextensions.backups;
+
+import dev.mccextensions.api.ExtensionMetadata;
+import dev.mccextensions.testkit.MockServerHarness;
+import dev.mccextensions.testkit.TestCommandSender;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
+import static org.junit.Assert.*;
+
+public class BackupsTest {
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    @Test
+    public void createsConsistentBackupAndStagesRestoreSafely() throws Exception {
+        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath());
+        Files.write(harness.worldDirectory().resolve("level.dat"), "world-data".getBytes(StandardCharsets.UTF_8));
+        Files.write(harness.worldDirectory().resolve("carpet.conf"), "pushLimit 16\n".getBytes(StandardCharsets.UTF_8));
+
+        ExtensionMetadata meta = ExtensionMetadata.parse("{"
+                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
+                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
+        BackupsExtension ext = new BackupsExtension();
+        harness.loadExtension(ext, meta);
+
+        TestCommandSender op = TestCommandSender.player("Admin", 2);
+        harness.executeCommand(op, "/backup make before perimeter");
+        assertEquals(1, ext.listSlotNames().size());
+        String slot = ext.listSlotNames().get(0);
+
+        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        assertTrue(harness.isShutdownRequested());
+        assertNotNull(harness.lastStagedRestoreArchive());
+    }
+
+    @Test
+    public void refusesLiveRestoreUnderMcdr() throws Exception {
+        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath()).setManagedByExternal(true);
+        Files.write(harness.worldDirectory().resolve("level.dat"), "world-data".getBytes(StandardCharsets.UTF_8));
+
+        ExtensionMetadata meta = ExtensionMetadata.parse("{"
+                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
+                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
+        BackupsExtension ext = new BackupsExtension();
+        harness.loadExtension(ext, meta);
+
+        TestCommandSender op = TestCommandSender.player("Admin", 2);
+        String slot = ext.makeBackup("mcdr-test");
+        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        assertFalse(harness.isShutdownRequested());
+        assertTrue(op.plainMessages().get(0).contains("MCDReforged"));
+    }
+}

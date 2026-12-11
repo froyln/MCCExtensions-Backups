@@ -1,0 +1,17 @@
+pluginManagement {
+    repositories {
+        mavenLocal()
+        maven { url 'https://jitpack.io' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == 'dev.mccextensions.extension') {
+                useModule("com.github.froyln.MCCExtensions:mccextensions-gradle-plugin:${requested.version}")
+            }
+        }
+    }
+}
+
+rootProject.name = 'backups'
