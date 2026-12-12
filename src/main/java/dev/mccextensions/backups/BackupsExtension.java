@@ -17,7 +17,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
@@ -59,6 +61,9 @@ public final class BackupsExtension implements Extension {
         this.ctx = ctx;
         this.backupsDir = ctx.dataDirectory().resolve("slots");
         Files.createDirectories(backupsDir);
+        try (FileChannel lock = lockSlots()) {
+            cleanAbandonedFiles();
+        }
 
         RuleHandle<Integer> autoIntervalMinutes = ctx.rules().register(RuleDefinition.integer("backupAutoIntervalMinutes", 0)
                 .desc("Automatic backup interval in minutes (0 disables automatic backups)")
@@ -296,6 +301,42 @@ public final class BackupsExtension implements Extension {
         return startBackup(comment).get();
     }
 
+    private FileChannel lockSlots() throws IOException {
+        FileChannel channel = FileChannel.open(ctx.dataDirectory().resolve("slots.lock"),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        try {
+            if (channel.tryLock() == null) throw new IOException("Backup directory is in use");
+            return channel;
+        } catch (IOException | RuntimeException failure) {
+            channel.close();
+            throw failure;
+        }
+    }
+
+    private void cleanAbandonedFiles() throws IOException {
+        try (Stream<Path> paths = Files.list(backupsDir)) {
+            for (Path path : (Iterable<Path>) paths::iterator) {
+                String name = path.getFileName().toString();
+                if (name.matches("[.]snapshot-[0-9]{1,20}") && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                    removeSnapshot(path);
+                } else if (name.endsWith(".zip.tmp") && SLOT.matcher(name.substring(0, name.length() - 8)).matches()
+                        && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+
+    private void removeSnapshot(Path snapshot) {
+        try (Stream<Path> files = Files.walk(snapshot)) {
+            for (Path file : (Iterable<Path>) files.sorted(Comparator.reverseOrder())::iterator) {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException | UncheckedIOException failure) {
+            ctx.logger().warning("Cannot clean snapshot " + snapshot + ": " + failure);
+        }
+    }
+
     private CompletableFuture<String> startBackup(String comment) throws Exception {
         if (!busy.compareAndSet(false, true)) {
             throw new IllegalStateException("A backup operation is already in progress");
@@ -303,14 +344,19 @@ public final class BackupsExtension implements Extension {
         CompletableFuture<String> result = new CompletableFuture<>();
         try {
             int limit = maxSlots.get();
-            Path snapshot = Files.createTempDirectory(backupsDir, ".snapshot-");
+            FileChannel lock = lockSlots();
+            Path snapshot;
+            try {
+                snapshot = Files.createTempDirectory(backupsDir, ".snapshot-");
+            } catch (IOException | RuntimeException failure) {
+                lock.close();
+                throw failure;
+            }
             result.whenComplete((slot, failure) -> {
-                try (Stream<Path> files = Files.walk(snapshot)) {
-                    for (Path file : (Iterable<Path>) files.sorted(Comparator.reverseOrder())::iterator) {
-                        Files.deleteIfExists(file);
-                    }
-                } catch (IOException e) {
-                    ctx.logger().warning("Cannot clean snapshot " + snapshot + ": " + e);
+                try (FileChannel held = lock) {
+                    removeSnapshot(snapshot);
+                } catch (IOException error) {
+                    ctx.logger().warning("Cannot release backup lock: " + error);
                 } finally {
                     busy.set(false);
                 }

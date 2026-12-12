@@ -27,6 +27,8 @@ World and dimension `region` paths must be directories. Archives preserve empty 
 
 If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. Slot names with more than 32 suffix digits are ignored. New backups skip names occupied by orphaned comments or temporary files. When the slot limit is exceeded, retention reads older archives until it finds enough verified backups. Unreadable slots skipped during this check may leave the directory above the limit. If pruning fails after publication, the new slot remains available and the server logs a warning.
 
+At startup the extension locks the slot directory and removes abandoned numeric `.snapshot-*` directories and slot `.zip.tmp` files. Reserve these names for the extension. Active backups hold the same lock until cleanup finishes.
+
 Standalone restores check ZIP integrity and reject conflicting file and directory paths before requesting shutdown. Backup creation and deletion pause during verification and remain blocked after successful staging until restart.
 
 ## Installation

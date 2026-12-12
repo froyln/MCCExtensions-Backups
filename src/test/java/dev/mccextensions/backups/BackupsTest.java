@@ -60,10 +60,13 @@ public class BackupsTest {
             out.writeByte(0);
             out.writeByte(0);
         }
-        ExtensionMetadata meta = ExtensionMetadata.parse("{"
+        harness.loadExtension(ext, metadata());
+    }
+
+    private static ExtensionMetadata metadata() {
+        return ExtensionMetadata.parse("{"
                 + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
                 + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
-        harness.loadExtension(ext, meta);
     }
 
     @Test
@@ -499,5 +502,38 @@ public class BackupsTest {
         assertTrue(Files.exists(corrupt));
         String newest = ext.makeBackup("");
         assertEquals(java.util.Arrays.asList(newest, fresh), ext.listSlotNames());
+    }
+
+    @Test
+    public void startupRemovesInterruptedBackupAndReleasesLock() throws Exception {
+        Files.createDirectories(slots.resolve(".snapshot-12345/region"));
+        Files.createFile(slots.resolve(".snapshot-12345/region/partial"));
+        Files.createFile(slots.resolve("slot-20000101-000000.zip.tmp"));
+        Path unrelated = Files.createFile(slots.resolve("notes.zip.tmp"));
+        Path directory = Files.createDirectory(slots.resolve(".snapshot-manual"));
+        Path saved = slots.resolve(ext.makeBackup("saved") + ".zip");
+        BackupsExtension restarted = new BackupsExtension();
+        new MockServerHarness(root).loadExtension(restarted, metadata());
+        assertTrue(Files.exists(saved));
+        assertTrue(Files.exists(unrelated));
+        assertTrue(Files.isDirectory(directory));
+        assertFalse(Files.exists(slots.resolve(".snapshot-12345")));
+        assertFalse(Files.exists(slots.resolve("slot-20000101-000000.zip.tmp")));
+        assertNotNull(restarted.makeBackup(""));
+    }
+
+    @Test
+    public void occupiedDirectoryBlocksConcurrentBackup() throws Exception {
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                slots.getParent().resolve("slots.lock"), java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock lock = channel.lock()) {
+            try {
+                ext.makeBackup("");
+                fail("Wrote to a locked slot directory");
+            } catch (java.nio.channels.OverlappingFileLockException expected) {
+                assertTrue(lock.isValid());
+            }
+        }
+        assertNotNull(ext.makeBackup(""));
     }
 }
