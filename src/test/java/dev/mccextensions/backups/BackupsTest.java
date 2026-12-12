@@ -304,6 +304,12 @@ public class BackupsTest {
     }
 
     @Test
+    public void rejectsOverlongComponentsBeforeShutdown() throws Exception {
+        rejectRestore("level.dat", "region/" + String.join("", java.util.Collections.nCopies(256, "a")));
+        rejectRestore("level.dat", String.join("", java.util.Collections.nCopies(128, "é")) + "/file");
+    }
+
+    @Test
     public void preservesNestedSessionLock() throws Exception {
         Files.createFile(Files.createDirectory(level.getParent().resolve("data")).resolve("session.lock"));
         try (ZipFile zip = new ZipFile(slots.resolve(ext.makeBackup("") + ".zip").toFile())) {

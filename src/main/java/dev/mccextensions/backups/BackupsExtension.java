@@ -231,6 +231,14 @@ public final class BackupsExtension implements Extension {
                 + "; restarting server..."), "backups");
     }
 
+    private static void checkZipPath(String name) throws IOException {
+        for (String part : name.split("/")) {
+            if (part.getBytes(StandardCharsets.UTF_8).length > 255) {
+                throw new IOException("ZIP path component exceeds 255 UTF-8 bytes: " + part);
+            }
+        }
+    }
+
     private static void verifyArchive(Path path) throws IOException {
         try (ZipFile archive = new ZipFile(path.toFile());
              ZipInputStream stream = new ZipInputStream(Files.newInputStream(path))) {
@@ -239,6 +247,7 @@ public final class BackupsExtension implements Extension {
             ZipEntry entry;
             while ((entry = stream.getNextEntry()) != null) {
                 String name = entry.getName();
+                checkZipPath(name);
                 ZipEntry metadata = archive.getEntry(name);
                 if (metadata == null || !names.add(name) || name.startsWith("/") || name.contains("\\")
                         || name.isEmpty() || name.contains("//") || ("/" + name + "/").contains("/./")
