@@ -23,7 +23,7 @@ Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMi
 
 Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a nonempty `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. It cannot verify game-specific values or region contents.
 
-Archives preserve empty directories. Backup and restore reject path components longer than 255 UTF-8 bytes. Restore also rejects destination paths longer than 4095 UTF-8 bytes. The snapshot skips only the world root’s `session.lock` file. A directory at that path blocks backup and restore. Special files such as named pipes, symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
+World and dimension `region` paths must be directories. Archives preserve empty directories. Backup and restore reject path components longer than 255 UTF-8 bytes. Restore also rejects destination paths longer than 4095 UTF-8 bytes. The snapshot skips only the world root’s `session.lock` file. A directory at that path blocks backup and restore. Special files such as named pipes, symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 
 If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. New backups skip names occupied by orphaned comments or temporary files. If pruning fails after publication, the new slot remains available and the server logs a warning.
 

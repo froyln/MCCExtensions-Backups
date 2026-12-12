@@ -413,4 +413,18 @@ public class BackupsTest {
         }
         assertTrue(ext.listSlotNames().isEmpty());
     }
+
+    @Test
+    public void regionMustBeDirectoryInWorldAndDimensions() throws Exception {
+        Files.createFile(level.getParent().resolve("region"));
+        try {
+            ext.makeBackup("");
+            fail("Accepted region file");
+        } catch (java.util.concurrent.ExecutionException expected) {
+            assertTrue(expected.getCause().getMessage().contains("region directory"));
+        }
+        assertTrue(ext.listSlotNames().isEmpty());
+        rejectRestore("level.dat", "region");
+        rejectRestore("level.dat", "DIM-1/region");
+    }
 }
