@@ -151,9 +151,12 @@ public final class BackupsExtension implements Extension {
                 targetZip = backupsDir.resolve(slotId + ".zip");
             }
             Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
-            final Path finalTmp = tmpZip;
-            ctx.worldSave().withConsistentSnapshot(worldDir -> zipDirectory(worldDir, finalTmp));
-            Files.move(tmpZip, targetZip);
+            try {
+                ctx.worldSave().withConsistentSnapshot(worldDir -> zipDirectory(worldDir, tmpZip));
+                Files.move(tmpZip, targetZip);
+            } finally {
+                Files.deleteIfExists(tmpZip);
+            }
             if (comment != null && !comment.trim().isEmpty()) {
                 Files.write(backupsDir.resolve(slotId + ".txt"), comment.trim().getBytes(StandardCharsets.UTF_8));
             }

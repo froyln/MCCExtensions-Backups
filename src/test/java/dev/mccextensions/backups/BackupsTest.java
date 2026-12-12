@@ -9,6 +9,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.Assert.*;
 
@@ -54,5 +55,26 @@ public class BackupsTest {
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertFalse(harness.isShutdownRequested());
         assertTrue(op.plainMessages().get(0).contains("MCDReforged"));
+    }
+
+    @Test
+    public void failedSnapshotLeavesNoTemporaryArchive() throws Exception {
+        Path root = tmp.newFolder().toPath();
+        MockServerHarness harness = new MockServerHarness(root);
+        ExtensionMetadata meta = ExtensionMetadata.parse("{"
+                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
+                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
+        BackupsExtension ext = new BackupsExtension();
+        harness.loadExtension(ext, meta);
+
+        Files.createSymbolicLink(harness.worldDirectory().resolve("broken"), root.resolve("missing"));
+        try {
+            ext.makeBackup("");
+            fail("Expected unreadable world file");
+        } catch (java.io.IOException expected) {
+            try (java.util.stream.Stream<Path> files = Files.list(root.resolve("data/backups/slots"))) {
+                assertEquals(0, files.count());
+            }
+        }
     }
 }
