@@ -148,9 +148,14 @@ public final class BackupsExtension implements Extension {
                             c.sender().sendMessage("[Backups] Backup or restore in progress.");
                             return;
                         }
-                        startBackup(comment).whenComplete((slot, failure) -> ctx.server().runOnMainThread(() ->
-                                c.sender().sendMessage(failure == null ? "[Backups] Created backup slot: " + slot
-                                        : "[Backups] Backup failed: " + failure)));
+                        try {
+                            startBackup(comment).whenComplete((slot, failure) -> ctx.server().runOnMainThread(() ->
+                                    c.sender().sendMessage(failure == null ? "[Backups] Created backup slot: " + slot
+                                            : "[Backups] Backup failed: " + failure)));
+                        } catch (Exception failure) {
+                            ctx.logger().warning("Manual snapshot failed: " + failure);
+                            c.sender().sendMessage("[Backups] Backup failed. Check the server log.");
+                        }
                     } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
                         if (!isSlot(zip)) {

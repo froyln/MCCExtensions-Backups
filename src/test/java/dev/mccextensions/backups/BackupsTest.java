@@ -375,4 +375,12 @@ public class BackupsTest {
         rejectRestore("level.dat", String.join("/", java.util.Collections.nCopies(32,
                 String.join("", java.util.Collections.nCopies(128, "a")))));
     }
+
+    @Test
+    public void reportsSnapshotFailureToCommandSender() throws Exception {
+        Files.delete(level);
+        harness.executeCommand(op, "/backup make");
+        assertTrue(op.plainMessages().get(0).contains("Backup failed"));
+        assertTrue(ext.listSlotNames().isEmpty());
+    }
 }
