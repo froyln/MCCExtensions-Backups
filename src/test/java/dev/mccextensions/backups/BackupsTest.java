@@ -320,6 +320,16 @@ public class BackupsTest {
     }
 
     @Test
+    public void pruningLeavesNonCommentDirectoryAndReportsSuccess() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String old = ext.makeBackup("");
+        Path child = Files.createFile(Files.createDirectory(slots.resolve(old + ".txt")).resolve("child"));
+        String fresh = ext.makeBackup("");
+        assertEquals(java.util.Collections.singletonList(fresh), ext.listSlotNames());
+        assertTrue(Files.exists(child));
+    }
+
+    @Test
     public void manualDeletionLeavesCommentDirectory() throws Exception {
         String id = ext.makeBackup("");
         Path directory = Files.createDirectory(slots.resolve(id + ".txt"));

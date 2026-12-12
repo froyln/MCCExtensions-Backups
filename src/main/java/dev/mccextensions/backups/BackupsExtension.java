@@ -354,7 +354,11 @@ public final class BackupsExtension implements Extension {
         } finally {
             Files.deleteIfExists(tmpZip);
         }
-        pruneOldSlots(limit);
+        try {
+            pruneOldSlots(limit);
+        } catch (IOException | UncheckedIOException failure) {
+            ctx.logger().warning("Created " + slotId + " but could not prune old backups: " + failure);
+        }
         return slotId;
     }
 

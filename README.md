@@ -25,7 +25,7 @@ Backups and standalone restores require a gzip-compressed `level.dat` with a rea
 
 Backup and restore reject path components longer than 255 UTF-8 bytes. The snapshot skips only the world root’s `session.lock`. Symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 
-If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. New backups skip names occupied by orphaned comments or temporary files.
+If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. New backups skip names occupied by orphaned comments or temporary files. If pruning fails after publication, the new slot remains available and the server logs a warning.
 
 Standalone restores check ZIP integrity and reject conflicting file and directory paths before requesting shutdown. Backup creation and deletion pause during verification and remain blocked after successful staging until restart.
 
