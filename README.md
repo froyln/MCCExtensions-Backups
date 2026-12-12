@@ -17,6 +17,8 @@
 
 The server pauses while copying the flushed world. Compression runs asynchronously on that copy. Allow disk space for both the copy and ZIP.
 
+Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMinutes` to zero to disable them.
+
 ## Installation
 
 Download `backups-<version>.jar` from [Releases](https://github.com/froyln/MCCExtensions-Backups/releases), copy it into `mccextensions/extensions/`, and restart the server.

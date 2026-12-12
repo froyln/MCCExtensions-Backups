@@ -1,6 +1,7 @@
 package dev.mccextensions.backups;
 
 import dev.mccextensions.api.ExtensionMetadata;
+import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.testkit.MockServerHarness;
 import dev.mccextensions.testkit.TestCommandSender;
 import org.junit.Rule;
@@ -93,5 +94,25 @@ public class BackupsTest {
         assertTrue(BackupsExtension.newestFirst(slot + "-1", slot) < 0);
         assertEquals(slot + "-11", BackupsExtension.nextSlot(slot,
                 java.util.Collections.singletonList(slot + "-10")));
+    }
+
+    @Test
+    public void automaticBackupsFollowLiveInterval() throws Exception {
+        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath());
+        Files.write(harness.worldDirectory().resolve("level.dat"), new byte[]{1});
+        ExtensionMetadata meta = ExtensionMetadata.parse("{"
+                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
+                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
+        BackupsExtension ext = new BackupsExtension();
+        harness.loadExtension(ext, meta);
+
+        assertTrue(harness.setRule("backupAutoIntervalMinutes", "1"));
+        for (int i = 1; i < 1200; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
+        assertTrue(ext.listSlotNames().isEmpty());
+        harness.fireEvent(new TickEvent(1200, TickEvent.Phase.END));
+        assertEquals(1, ext.listSlotNames().size());
+        assertTrue(harness.setRule("backupAutoIntervalMinutes", "0"));
+        for (int i = 1201; i <= 2400; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
+        assertEquals(1, ext.listSlotNames().size());
     }
 }

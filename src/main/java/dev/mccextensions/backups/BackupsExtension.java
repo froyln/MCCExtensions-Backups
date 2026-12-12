@@ -3,6 +3,7 @@ package dev.mccextensions.backups;
 import dev.mccextensions.api.Extension;
 import dev.mccextensions.api.ExtensionContext;
 import dev.mccextensions.api.WorldContext;
+import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.api.command.CommandCompletions;
 import dev.mccextensions.api.command.CommandSpec;
 import dev.mccextensions.api.command.TextComponent;
@@ -37,7 +38,7 @@ public final class BackupsExtension implements Extension {
     private ExtensionContext ctx;
     private Path backupsDir;
     private volatile String levelName = "world";
-    private RuleHandle<Integer> autoIntervalMinutes;
+    private int elapsedTicks;
     private RuleHandle<Integer> maxSlots;
     private final AtomicBoolean busy = new AtomicBoolean(false);
 
@@ -47,7 +48,7 @@ public final class BackupsExtension implements Extension {
         this.backupsDir = ctx.dataDirectory().resolve("slots");
         Files.createDirectories(backupsDir);
 
-        this.autoIntervalMinutes = ctx.rules().register(RuleDefinition.integer("backupAutoIntervalMinutes", 0)
+        RuleHandle<Integer> autoIntervalMinutes = ctx.rules().register(RuleDefinition.integer("backupAutoIntervalMinutes", 0)
                 .desc("Automatic backup interval in minutes (0 disables automatic backups)")
                 .categories(RuleCategoryTag.FEATURE)
                 .tags("backups")
@@ -66,6 +67,24 @@ public final class BackupsExtension implements Extension {
                         ? ValidationResult.accept()
                         : ValidationResult.reject("Must be 1..100"))
                 .build());
+
+        ctx.events().subscribe(TickEvent.class, event -> {
+            if (event.phase() != TickEvent.Phase.END) return;
+            int minutes = autoIntervalMinutes.get();
+            if (minutes == 0) {
+                elapsedTicks = 0;
+                return;
+            }
+            if (++elapsedTicks < minutes * 1200 || busy.get()) return;
+            elapsedTicks = 0;
+            try {
+                startBackup("Automatic backup").whenComplete((slot, failure) -> {
+                    if (failure != null) ctx.logger().warning("Automatic backup failed: " + failure);
+                });
+            } catch (Exception failure) {
+                ctx.logger().warning("Automatic snapshot failed: " + failure);
+            }
+        });
 
         ctx.commands().register(CommandSpec.builder("backup")
                 .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>")
