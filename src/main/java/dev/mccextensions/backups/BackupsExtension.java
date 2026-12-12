@@ -386,7 +386,7 @@ public final class BackupsExtension implements Extension {
             Files.deleteIfExists(tmpZip);
         }
         try {
-            pruneOldSlots(limit);
+            pruneOldSlots(slotId, limit);
         } catch (IOException | UncheckedIOException failure) {
             ctx.logger().warning("Created " + slotId + " but could not prune old backups: " + failure);
         }
@@ -435,11 +435,21 @@ public final class BackupsExtension implements Extension {
         if (Files.isRegularFile(note, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(note);
     }
 
-    private void pruneOldSlots(int limit) throws IOException {
+    private void pruneOldSlots(String published, int limit) throws IOException {
         List<String> slots = listSlotNames();
-        for (int i = limit; i < slots.size(); i++) {
-            if (Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"))) {
-                deleteComment(slots.get(i));
+        if (slots.size() <= limit || !slots.remove(published)) return;
+        int verified = 1;
+        for (String slot : slots) {
+            Path archive = backupsDir.resolve(slot + ".zip");
+            if (verified < limit) {
+                try {
+                    verifyArchive(archive);
+                    verified++;
+                } catch (IOException | IllegalArgumentException failure) {
+                    ctx.logger().warning("Skipping unreadable slot " + slot + " during retention: " + failure);
+                }
+            } else if (Files.deleteIfExists(archive)) {
+                deleteComment(slot);
             }
         }
     }

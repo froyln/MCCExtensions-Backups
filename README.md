@@ -25,7 +25,7 @@ Backups and standalone restores require a gzip-compressed `level.dat` with a rea
 
 World and dimension `region` paths must be directories. Archives preserve empty directories. Backup and restore reject path components longer than 255 UTF-8 bytes. Restore also rejects destination paths longer than 4095 UTF-8 bytes. The snapshot skips only the world root’s `session.lock` file. A directory at that path blocks backup and restore. Special files such as named pipes, symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 
-If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. Slot names with more than 32 suffix digits are ignored. New backups skip names occupied by orphaned comments or temporary files. If pruning fails after publication, the new slot remains available and the server logs a warning.
+If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. Slot names with more than 32 suffix digits are ignored. New backups skip names occupied by orphaned comments or temporary files. When the slot limit is exceeded, retention reads older archives until it finds enough verified backups. Unreadable slots skipped during this check may leave the directory above the limit. If pruning fails after publication, the new slot remains available and the server logs a warning.
 
 Standalone restores check ZIP integrity and reject conflicting file and directory paths before requesting shutdown. Backup creation and deletion pause during verification and remain blocked after successful staging until restart.
 

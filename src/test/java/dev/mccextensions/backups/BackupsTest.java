@@ -487,4 +487,17 @@ public class BackupsTest {
             assertNotNull(expected);
         }
     }
+
+    @Test
+    public void corruptSlotDoesNotDisplaceHealthyBackup() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "2"));
+        String good = ext.makeBackup("");
+        Path corrupt = Files.createFile(slots.resolve("slot-99991231-235959.zip"));
+        String fresh = ext.makeBackup("");
+        assertTrue(Files.exists(slots.resolve(good + ".zip")));
+        assertTrue(Files.exists(slots.resolve(fresh + ".zip")));
+        assertTrue(Files.exists(corrupt));
+        String newest = ext.makeBackup("");
+        assertEquals(java.util.Arrays.asList(newest, fresh), ext.listSlotNames());
+    }
 }
