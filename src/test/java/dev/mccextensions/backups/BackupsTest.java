@@ -383,4 +383,15 @@ public class BackupsTest {
         assertTrue(op.plainMessages().get(0).contains("Backup failed"));
         assertTrue(ext.listSlotNames().isEmpty());
     }
+
+    @Test
+    public void rejectsDirectoryInPlaceOfSessionLock() throws Exception {
+        Files.createDirectory(level.getParent().resolve("session.lock"));
+        try {
+            ext.makeBackup("");
+            fail("Silently skipped a directory");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("session.lock"));
+        }
+    }
 }

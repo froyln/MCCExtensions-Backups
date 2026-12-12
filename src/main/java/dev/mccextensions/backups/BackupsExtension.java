@@ -309,7 +309,12 @@ public final class BackupsExtension implements Extension {
             ctx.worldSave().withConsistentSnapshot(world -> {
                 try (Stream<Path> files = Files.walk(world)) {
                     for (Path file : (Iterable<Path>) files::iterator) {
-                        if (file.equals(world.resolve("session.lock"))) continue;
+                        if (file.equals(world.resolve("session.lock"))) {
+                            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                                throw new IOException("Expected a regular session.lock file");
+                            }
+                            continue;
+                        }
                         if (file.getFileName().toString().contains("\\")) {
                             throw new IOException("Cannot preserve backslash in ZIP path: " + file);
                         }
