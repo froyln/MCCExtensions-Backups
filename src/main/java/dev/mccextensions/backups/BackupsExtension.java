@@ -417,10 +417,12 @@ public final class BackupsExtension implements Extension {
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipOut.toFile()));
              Stream<Path> walk = Files.walk(sourceDir)) {
             for (Path p : (Iterable<Path>) walk::iterator) {
-                if (Files.isDirectory(p)) continue;
+                if (p.equals(sourceDir)) continue;
+                boolean directory = Files.isDirectory(p);
                 String rel = sourceDir.relativize(p).toString().replace('\\', '/');
-                zos.putNextEntry(new ZipEntry(rel));
-                Files.copy(p, zos);
+                checkZipPath(rel);
+                zos.putNextEntry(new ZipEntry(directory ? rel + "/" : rel));
+                if (!directory) Files.copy(p, zos);
                 zos.closeEntry();
             }
         }

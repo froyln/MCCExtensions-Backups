@@ -339,6 +339,17 @@ public class BackupsTest {
     }
 
     @Test
+    public void preservesEmptyDirectoriesInRestorableArchive() throws Exception {
+        Files.createDirectories(level.getParent().resolve("data/empty"));
+        String id = ext.makeBackup("");
+        try (ZipFile zip = new ZipFile(slots.resolve(id + ".zip").toFile())) {
+            assertTrue(zip.getEntry("data/empty/").isDirectory());
+        }
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        assertTrue(harness.isShutdownRequested());
+    }
+
+    @Test
     public void preservesNestedSessionLock() throws Exception {
         Files.createFile(Files.createDirectory(level.getParent().resolve("data")).resolve("session.lock"));
         try (ZipFile zip = new ZipFile(slots.resolve(ext.makeBackup("") + ".zip").toFile())) {
