@@ -287,6 +287,23 @@ public class BackupsTest {
     }
 
     @Test
+    public void emptyDataCannotReplaceGoodBackupOrTriggerShutdown() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String good = ext.makeBackup("");
+        try (GZIPOutputStream gzip = new GZIPOutputStream(Files.newOutputStream(level))) {
+            gzip.write(new byte[]{10, 0, 0, 10, 0, 4, 'D', 'a', 't', 'a', 0, 0});
+        }
+        try {
+            ext.makeBackup("");
+            fail("Accepted empty Data");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Empty Data"));
+        }
+        assertEquals(java.util.Collections.singletonList(good), ext.listSlotNames());
+        rejectRestore("level.dat");
+    }
+
+    @Test
     public void preservesNestedSessionLock() throws Exception {
         Files.createFile(Files.createDirectory(level.getParent().resolve("data")).resolve("session.lock"));
         try (ZipFile zip = new ZipFile(slots.resolve(ext.makeBackup("") + ".zip").toFile())) {

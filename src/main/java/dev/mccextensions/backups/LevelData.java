@@ -31,14 +31,27 @@ final class LevelData {
             while ((type = in.readUnsignedByte()) != 0) {
                 if ("Data".equals(in.readUTF())) {
                     if (data || type != 10) throw new IOException("Invalid Data compound");
+                    if (!readCompound(in, 1)) throw new IOException("Empty Data compound");
                     data = true;
+                } else {
+                    readPayload(in, type, 1);
                 }
-                readPayload(in, type, 1);
             }
             if (!data || in.read() != -1) throw new IOException("Missing Data or trailing NBT");
         } catch (IOException failure) {
             throw new IOException("Invalid level.dat: " + failure.getMessage(), failure);
         }
+    }
+
+    private static boolean readCompound(DataInputStream in, int depth) throws IOException {
+        int child = in.readUnsignedByte();
+        if (child == 0) return false;
+        do {
+            in.readUTF();
+            readPayload(in, child, depth + 1);
+            child = in.readUnsignedByte();
+        } while (child != 0);
+        return true;
     }
 
     private static void readPayload(DataInputStream in, int type, int depth) throws IOException {
@@ -65,11 +78,7 @@ final class LevelData {
                 for (int i = 0; i < size; i++) readPayload(in, element, depth + 1);
                 break;
             case 10:
-                int child;
-                while ((child = in.readUnsignedByte()) != 0) {
-                    in.readUTF();
-                    readPayload(in, child, depth + 1);
-                }
+                readCompound(in, depth);
                 break;
             default: throw new IOException("Unknown NBT type " + type);
         }

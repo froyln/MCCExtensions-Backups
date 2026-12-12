@@ -21,7 +21,7 @@ Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMi
 
 ## Backup and restore checks
 
-Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. It cannot verify game-specific values or region contents.
+Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a nonempty `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. It cannot verify game-specific values or region contents.
 
 The snapshot skips only the world root’s `session.lock`. Symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 
