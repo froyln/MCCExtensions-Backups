@@ -287,6 +287,16 @@ public class BackupsTest {
     }
 
     @Test
+    public void commentlessBackupNeverInheritsAnOrphan() throws Exception {
+        String base = "slot-99991231-235959";
+        Files.createFile(slots.resolve(base + ".zip"));
+        Files.write(slots.resolve(base + "-1.txt"), "stale".getBytes(StandardCharsets.UTF_8));
+        String slot = ext.makeBackup("");
+        harness.executeCommand(op, "/backup info " + slot);
+        assertTrue(op.plainMessages().get(0).contains("comment=(none)"));
+    }
+
+    @Test
     public void emptyDataCannotReplaceGoodBackupOrTriggerShutdown() throws Exception {
         assertTrue(harness.setRule("backupMaxSlots", "1"));
         String good = ext.makeBackup("");
