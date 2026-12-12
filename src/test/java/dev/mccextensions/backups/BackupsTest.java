@@ -427,4 +427,13 @@ public class BackupsTest {
         rejectRestore("level.dat", "region");
         rejectRestore("level.dat", "DIM-1/region");
     }
+
+    @Test
+    public void oversizedSlotCannotBlockPublication() throws Exception {
+        String suffix = String.join("", java.util.Collections.nCopies(230, "9"));
+        Path oversized = Files.createFile(slots.resolve("slot-99991231-235959-" + suffix + ".zip"));
+        String fresh = ext.makeBackup("");
+        assertEquals(java.util.Collections.singletonList(fresh), ext.listSlotNames());
+        assertTrue(Files.exists(oversized));
+    }
 }

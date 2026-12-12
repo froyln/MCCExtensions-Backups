@@ -41,7 +41,7 @@ import java.util.zip.ZipOutputStream;
 
 public final class BackupsExtension implements Extension {
     private static final Pattern REGION_DIR = Pattern.compile("(?:DIM-?[0-9]+/)?region");
-    private static final Pattern SLOT = Pattern.compile("slot-[0-9]{8}-[0-9]{6}(-[0-9]+)?");
+    private static final Pattern SLOT = Pattern.compile("slot-[0-9]{8}-[0-9]{6}(-[0-9]{1,32})?");
     private static final DateTimeFormatter SLOT_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
 
@@ -361,6 +361,7 @@ public final class BackupsExtension implements Extension {
                 || Files.exists(backupsDir.resolve(slotId + ".zip.tmp"), LinkOption.NOFOLLOW_LINKS)) {
             slotId = slotId.substring(0, 20) + "-" + suffix(slotId).add(BigInteger.ONE);
         }
+        if (!SLOT.matcher(slotId).matches()) throw new IOException("Slot suffix exhausted");
         Path targetZip = backupsDir.resolve(slotId + ".zip");
         Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
         Path note = backupsDir.resolve(slotId + ".txt");
