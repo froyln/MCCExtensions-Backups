@@ -21,7 +21,7 @@ Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMi
 
 ## Backup and restore checks
 
-Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a nonempty `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. It cannot verify game-specific values or region contents.
+Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a nonempty `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. Before publication and restore, the extension checks standard Minecraft 1.12.2 region files for sector alignment, overlapping or missing sectors, compressed chunk integrity and readable `Level` compounds. These checks cannot verify game-specific values or detect missing files.
 
 World and dimension `region` paths must be directories. Archives preserve empty directories. Backup and restore reject path components longer than 255 UTF-8 bytes. Restore also rejects destination paths longer than 4095 UTF-8 bytes. The snapshot skips only the world root’s `session.lock` file. A directory at that path blocks backup and restore. Special files such as named pipes, symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 

@@ -40,6 +40,7 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 public final class BackupsExtension implements Extension {
+    private static final Pattern REGION_FILE = Pattern.compile("(?:DIM-?[0-9]+/)?region/r[.]-?[0-9]+[.]-?[0-9]+[.]mca");
     private static final Pattern REGION_DIR = Pattern.compile("(?:DIM-?[0-9]+/)?region");
     private static final Pattern SLOT = Pattern.compile("slot-[0-9]{8}-[0-9]{6}(-[0-9]{1,32})?");
     private static final DateTimeFormatter SLOT_FMT =
@@ -275,6 +276,9 @@ public final class BackupsExtension implements Extension {
                     if (names.contains(parent)) throw new IOException("File used as directory: " + parent);
                     directories.add(parent);
                 }
+                if (REGION_FILE.matcher(name).matches()) {
+                    RegionData.validate(stream, metadata.getSize());
+                }
                 stream.closeEntry(); // Drain the entry and verify its CRC.
                 if (entry.getCrc() != metadata.getCrc() || entry.getSize() != metadata.getSize()) {
                     throw new IOException("ZIP metadata mismatch: " + name);
@@ -368,6 +372,7 @@ public final class BackupsExtension implements Extension {
         boolean createdNote = false;
         try {
             zipDirectory(snapshot, tmpZip);
+            verifyArchive(tmpZip);
             if (comment != null && !comment.trim().isEmpty()) {
                 Files.createFile(note);
                 createdNote = true;

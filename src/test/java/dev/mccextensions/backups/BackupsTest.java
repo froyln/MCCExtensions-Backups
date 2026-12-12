@@ -436,4 +436,55 @@ public class BackupsTest {
         assertEquals(java.util.Collections.singletonList(fresh), ext.listSlotNames());
         assertTrue(Files.exists(oversized));
     }
+
+    @Test
+    public void truncatedRegionCannotReplaceGoodSlotOrTriggerRestore() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String good = ext.makeBackup("");
+        Path region = Files.createDirectory(level.getParent().resolve("region")).resolve("r.0.0.mca");
+        Files.write(region, new byte[]{1});
+        try {
+            ext.makeBackup("");
+            fail("Accepted truncated region");
+        } catch (java.util.concurrent.ExecutionException expected) {
+            assertTrue(expected.getCause().getMessage().contains("region"));
+        }
+        assertEquals(java.util.Collections.singletonList(good), ext.listSlotNames());
+        rejectRestore("level.dat", "DIM-1/region/r.-1.0.mca");
+    }
+
+    @Test
+    public void checksRegionSectorAllocationAndChunkCompression() throws Exception {
+        byte[] bytes = new byte[12288];
+        java.nio.ByteBuffer region = java.nio.ByteBuffer.wrap(bytes);
+        region.putInt(0, 513);
+        java.io.ByteArrayOutputStream payload = new java.io.ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(new java.util.zip.DeflaterOutputStream(payload))) {
+            out.writeByte(10);
+            out.writeUTF("");
+            out.writeByte(10);
+            out.writeUTF("Level");
+            out.writeByte(3);
+            out.writeUTF("xPos");
+            out.writeInt(0);
+            out.writeShort(0);
+        }
+        region.position(8192);
+        region.putInt(payload.size() + 1).put((byte) 2).put(payload.toByteArray());
+        RegionData.validate(new java.io.ByteArrayInputStream(bytes), bytes.length);
+        region.putInt(4, 513);
+        assertInvalidRegion(bytes);
+        region.putInt(4, 0);
+        bytes[8197] ^= 1;
+        assertInvalidRegion(bytes);
+    }
+
+    private static void assertInvalidRegion(byte[] bytes) {
+        try {
+            RegionData.validate(new java.io.ByteArrayInputStream(bytes), bytes.length);
+            fail("Accepted invalid region");
+        } catch (IOException expected) {
+            assertNotNull(expected);
+        }
+    }
 }
