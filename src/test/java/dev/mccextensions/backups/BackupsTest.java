@@ -77,4 +77,13 @@ public class BackupsTest {
             }
         }
     }
+
+    @Test
+    public void ordersSameSecondSlotsNumerically() {
+        String slot = "slot-20260101-120000";
+        assertTrue(BackupsExtension.newestFirst(slot + "-10", slot + "-9") < 0);
+        assertTrue(BackupsExtension.newestFirst(slot + "-1", slot) < 0);
+        assertEquals(slot + "-11", BackupsExtension.nextSlot(slot,
+                java.util.Collections.singletonList(slot + "-10")));
+    }
 }

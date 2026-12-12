@@ -21,7 +21,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
@@ -143,13 +143,8 @@ public final class BackupsExtension implements Extension {
             throw new IllegalStateException("A backup operation is already in progress");
         }
         try {
-            String slotId = "slot-" + SLOT_FMT.format(Instant.now());
+            String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
             Path targetZip = backupsDir.resolve(slotId + ".zip");
-            int suffix = 1;
-            while (Files.exists(targetZip)) {
-                slotId = "slot-" + SLOT_FMT.format(Instant.now()) + "-" + (suffix++);
-                targetZip = backupsDir.resolve(slotId + ".zip");
-            }
             Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
             try {
                 ctx.worldSave().withConsistentSnapshot(worldDir -> zipDirectory(worldDir, tmpZip));
@@ -171,12 +166,30 @@ public final class BackupsExtension implements Extension {
         List<String> out = new ArrayList<>();
         try (Stream<Path> s = Files.list(backupsDir)) {
             s.filter(p -> p.getFileName().toString().endsWith(".zip"))
-             .map(p -> p.getFileName().toString().replace(".zip", ""))
-             .sorted(Comparator.reverseOrder())
+             .map(p -> p.getFileName().toString().replaceFirst("[.]zip$", ""))
+             .filter(name -> name.matches("slot-[0-9]{8}-[0-9]{6}(-[0-9]+)?"))
+             .sorted(BackupsExtension::newestFirst)
              .forEach(out::add);
         } catch (IOException ignored) {
         }
         return out;
+    }
+
+    static String nextSlot(String base, List<String> newestFirst) {
+        for (String slot : newestFirst) {
+            if (slot.startsWith(base)) return base + "-" + suffix(slot).add(BigInteger.ONE);
+        }
+        return base;
+    }
+
+    static int newestFirst(String left, String right) {
+        int time = right.substring(0, 20).compareTo(left.substring(0, 20));
+        if (time != 0) return time;
+        return suffix(right).compareTo(suffix(left));
+    }
+
+    private static BigInteger suffix(String slot) {
+        return slot.length() == 20 ? BigInteger.ZERO : new BigInteger(slot.substring(21));
     }
 
     private Path resolveSlot(String slotId) {
