@@ -256,6 +256,9 @@ public final class BackupsExtension implements Extension {
             while ((entry = stream.getNextEntry()) != null) {
                 String name = entry.getName();
                 checkZipPath(name);
+                if (name.startsWith("session.lock/")) {
+                    throw new IOException("World session.lock cannot be a directory");
+                }
                 if (worldDirectory.resolve(name).toString().getBytes(StandardCharsets.UTF_8).length > 4095) {
                     throw new IOException("Restored path exceeds 4095 UTF-8 bytes");
                 }

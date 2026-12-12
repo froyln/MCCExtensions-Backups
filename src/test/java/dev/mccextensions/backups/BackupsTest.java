@@ -394,4 +394,9 @@ public class BackupsTest {
             assertTrue(expected.getMessage().contains("session.lock"));
         }
     }
+
+    @Test
+    public void refusesSessionLockDirectoryOnRestore() throws Exception {
+        rejectRestore("level.dat", "session.lock/child");
+    }
 }
