@@ -324,6 +324,10 @@ public final class BackupsExtension implements Extension {
                         if (Files.isSymbolicLink(file)) {
                             throw new IOException("Cannot snapshot symbolic link: " + file);
                         }
+                        if (!Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)
+                                && !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                            throw new IOException("Cannot snapshot special file: " + file);
+                        }
                         if (!file.equals(world)) Files.copy(file, snapshot.resolve(world.relativize(file)));
                     }
                 }

@@ -399,4 +399,18 @@ public class BackupsTest {
     public void refusesSessionLockDirectoryOnRestore() throws Exception {
         rejectRestore("level.dat", "session.lock/child");
     }
+
+    @Test(timeout = 5000)
+    public void rejectsNamedPipeBeforeOpeningIt() throws Exception {
+        org.junit.Assume.assumeTrue(Files.isExecutable(java.nio.file.Paths.get("/usr/bin/mkfifo")));
+        Path pipe = level.getParent().resolve("pipe");
+        assertEquals(0, new ProcessBuilder("/usr/bin/mkfifo", pipe.toString()).start().waitFor());
+        try {
+            ext.makeBackup("");
+            fail("Accepted a named pipe");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("special file"));
+        }
+        assertTrue(ext.listSlotNames().isEmpty());
+    }
 }
