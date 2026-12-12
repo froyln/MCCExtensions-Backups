@@ -19,6 +19,16 @@ The server pauses while copying the flushed world. Compression runs asynchronous
 
 Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMinutes` to zero to disable them.
 
+## Backup and restore checks
+
+Backups and standalone restores require a gzip-compressed `level.dat` with a readable NBT root and a `Data` compound. The validator limits decompressed NBT to 64 MiB and nesting to 512 levels. It checks structure and checksums. It cannot verify game-specific values or region contents.
+
+The snapshot skips only the world root’s `session.lock`. Symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
+
+If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up.
+
+Standalone restores check ZIP integrity and reject conflicting file and directory paths before requesting shutdown. Backup creation and deletion pause during verification and remain blocked after successful staging until restart.
+
 ## Installation
 
 Download `backups-<version>.jar` from [Releases](https://github.com/froyln/MCCExtensions-Backups/releases), copy it into `mccextensions/extensions/`, and restart the server.

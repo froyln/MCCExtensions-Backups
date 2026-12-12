@@ -8,6 +8,12 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,20 +24,53 @@ public class BackupsTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    @Test
-    public void createsConsistentBackupAndStagesRestoreSafely() throws Exception {
-        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath());
-        Files.write(harness.worldDirectory().resolve("level.dat"), "world-data".getBytes(StandardCharsets.UTF_8));
-        Files.createFile(harness.worldDirectory().resolve("session.lock"));
-        Files.write(harness.worldDirectory().resolve("carpet.conf"), "pushLimit 16\n".getBytes(StandardCharsets.UTF_8));
+    private final BackupsExtension ext = new BackupsExtension();
+    private final TestCommandSender op = TestCommandSender.player("Admin", 2);
+    private MockServerHarness harness;
+    private Path root;
+    private Path slots;
+    private Path level;
 
+    @org.junit.Before
+    public void setup() throws Exception {
+        root = tmp.newFolder().toPath();
+        harness = new MockServerHarness(root);
+        slots = root.resolve("data/backups/slots");
+        level = harness.worldDirectory().resolve("level.dat");
+        try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(level)))) {
+            out.writeByte(10);
+            out.writeUTF("");
+            out.writeByte(10);
+            out.writeUTF("Data");
+            out.writeByte(8);
+            out.writeUTF("LevelName");
+            out.writeUTF("Test world");
+            out.writeByte(9);
+            out.writeUTF("Pos");
+            out.writeByte(6);
+            out.writeInt(3);
+            out.writeDouble(1);
+            out.writeDouble(64);
+            out.writeDouble(1);
+            out.writeByte(11);
+            out.writeUTF("Coordinates");
+            out.writeInt(2);
+            out.writeInt(10);
+            out.writeInt(-10);
+            out.writeByte(0);
+            out.writeByte(0);
+        }
         ExtensionMetadata meta = ExtensionMetadata.parse("{"
                 + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
                 + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
-        BackupsExtension ext = new BackupsExtension();
         harness.loadExtension(ext, meta);
+    }
 
-        TestCommandSender op = TestCommandSender.player("Admin", 2);
+    @Test
+    public void createsConsistentBackupAndStagesRestoreSafely() throws Exception {
+        Files.createFile(harness.worldDirectory().resolve("session.lock"));
+        Files.write(harness.worldDirectory().resolve("carpet.conf"), "pushLimit 16\n".getBytes(StandardCharsets.UTF_8));
+
         harness.executeCommand(op, "/backup make before perimeter");
         assertEquals(1, ext.listSlotNames().size());
         String slot = ext.listSlotNames().get(0);
@@ -40,7 +79,7 @@ public class BackupsTest {
         assertTrue(harness.isShutdownRequested());
         assertNotNull(harness.lastStagedRestoreArchive());
         try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(harness.lastStagedRestoreArchive().toFile())) {
-            assertEquals(10, zip.getEntry("level.dat").getSize());
+            assertEquals(Files.size(level), zip.getEntry("level.dat").getSize());
             assertNotNull(zip.getEntry("carpet.conf"));
             assertNull(zip.getEntry("session.lock"));
         }
@@ -48,16 +87,8 @@ public class BackupsTest {
 
     @Test
     public void refusesLiveRestoreUnderMcdr() throws Exception {
-        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath()).setManagedByExternal(true);
-        Files.write(harness.worldDirectory().resolve("level.dat"), "world-data".getBytes(StandardCharsets.UTF_8));
 
-        ExtensionMetadata meta = ExtensionMetadata.parse("{"
-                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
-                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
-        BackupsExtension ext = new BackupsExtension();
-        harness.loadExtension(ext, meta);
-
-        TestCommandSender op = TestCommandSender.player("Admin", 2);
+        harness.setManagedByExternal(true);
         String slot = ext.makeBackup("mcdr-test");
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertFalse(harness.isShutdownRequested());
@@ -68,14 +99,6 @@ public class BackupsTest {
 
     @Test
     public void failedSnapshotLeavesNoTemporaryArchive() throws Exception {
-        Path root = tmp.newFolder().toPath();
-        MockServerHarness harness = new MockServerHarness(root);
-        ExtensionMetadata meta = ExtensionMetadata.parse("{"
-                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
-                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
-        BackupsExtension ext = new BackupsExtension();
-        harness.loadExtension(ext, meta);
-
         Files.createSymbolicLink(harness.worldDirectory().resolve("broken"), root.resolve("missing"));
         try {
             ext.makeBackup("");
@@ -98,14 +121,6 @@ public class BackupsTest {
 
     @Test
     public void automaticBackupsFollowLiveInterval() throws Exception {
-        MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath());
-        Files.write(harness.worldDirectory().resolve("level.dat"), new byte[]{1});
-        ExtensionMetadata meta = ExtensionMetadata.parse("{"
-                + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
-                + "\"javaVersion\":8,\"entrypoint\":\"dev.mccextensions.backups.BackupsExtension\",\"apiVersion\":\"^1.0.0\"}");
-        BackupsExtension ext = new BackupsExtension();
-        harness.loadExtension(ext, meta);
-
         assertTrue(harness.setRule("backupAutoIntervalMinutes", "1"));
         for (int i = 1; i < 1200; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
         assertTrue(ext.listSlotNames().isEmpty());
@@ -114,5 +129,181 @@ public class BackupsTest {
         assertTrue(harness.setRule("backupAutoIntervalMinutes", "0"));
         for (int i = 1201; i <= 2400; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
         assertEquals(1, ext.listSlotNames().size());
+    }
+
+    @Test
+    public void missingOrEmptyLevelCannotReplaceGoodBackup() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String good = ext.makeBackup("");
+        Files.delete(level);
+        for (int i = 0; i < 2; i++) {
+            if (i == 1) Files.createFile(level);
+            try {
+                ext.makeBackup("");
+                fail("Accepted missing or empty level.dat");
+            } catch (java.io.IOException expected) {
+                assertTrue(expected.getMessage().contains("level.dat"));
+            }
+            assertEquals(java.util.Collections.singletonList(good), ext.listSlotNames());
+        }
+    }
+
+    @Test
+    public void rejectsLinkedRegionInsteadOfOmittingIt() throws Exception {
+        Path other = Files.createDirectory(root.resolve("other"));
+        Files.write(other.resolve("data"), new byte[]{1});
+        Files.createSymbolicLink(harness.worldDirectory().resolve("region"), other);
+        try {
+            ext.makeBackup("");
+            fail("Accepted linked region");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("region"));
+        }
+        assertTrue(ext.listSlotNames().isEmpty());
+    }
+
+    @Test
+    public void clockRollbackKeepsNewBackup() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        Files.createFile(slots.resolve("slot-99991231-235959.zip"));
+        String fresh = ext.makeBackup("");
+        assertEquals(java.util.Collections.singletonList(fresh), ext.listSlotNames());
+    }
+
+    @Test
+    public void directoryFailureIsVisibleToOperator() throws Exception {
+        Files.delete(slots);
+        Files.createFile(slots);
+        harness.executeCommand(op, "/backup list");
+        assertTrue(op.plainMessages().get(0).contains("Cannot list"));
+    }
+
+    @Test
+    public void corruptRestoreDoesNotStopServerOrBlockNextBackup() throws Exception {
+        String slot = ext.makeBackup("");
+        Path zip = slots.resolve(slot + ".zip");
+        byte[] data = Files.readAllBytes(zip);
+        data[30 + "level.dat".length()] ^= 1;
+        Files.write(zip, data);
+        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        assertFalse(harness.isShutdownRequested());
+        assertNull(harness.lastStagedRestoreArchive());
+        assertTrue(op.plainMessages().get(0).contains("verification failed"));
+        assertNotNull(ext.makeBackup(""));
+    }
+
+    @Test
+    public void stagedSlotSurvivesDeleteAndBackupRequests() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String slot = ext.makeBackup("");
+        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        harness.executeCommand(op, "/backup make");
+        harness.executeCommand(op, "/backup delete " + slot);
+        assertTrue(Files.isRegularFile(harness.lastStagedRestoreArchive()));
+        assertEquals(java.util.Collections.singletonList(slot), ext.listSlotNames());
+    }
+
+    @Test
+    public void corruptLevelCannotReplaceOrRestoreWorld() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "1"));
+        String good = ext.makeBackup("");
+        byte[] broken = Files.readAllBytes(level);
+        broken[broken.length - 8] ^= 1;
+        Files.write(level, broken);
+        try {
+            ext.makeBackup("");
+            fail("Accepted invalid gzip checksum");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("level.dat"));
+        }
+        assertEquals(java.util.Collections.singletonList(good), ext.listSlotNames());
+        rejectRestore("level.dat");
+        try (GZIPOutputStream gzip = new GZIPOutputStream(Files.newOutputStream(level))) {
+            gzip.write(new byte[]{10, 0, 0, 10, 0, 4, 'D', 'a', 't', 'a', 3});
+        }
+        rejectRestore("level.dat");
+    }
+
+    private void rejectRestore(String... entries) throws Exception {
+        String id = "slot-20000101-000000";
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(slots.resolve(id + ".zip")))) {
+            for (String name : entries) {
+                zip.putNextEntry(new ZipEntry(name));
+                if ("level.dat".equals(name)) Files.copy(level, zip);
+                zip.closeEntry();
+            }
+        }
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        assertFalse(harness.isShutdownRequested());
+        assertNull(harness.lastStagedRestoreArchive());
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("verification failed"));
+    }
+
+    @Test
+    public void rejectsConflictingPathsInEitherOrder() throws Exception {
+        rejectRestore("level.dat", "region", "region/file");
+        rejectRestore("level.dat", "region/file", "region");
+        rejectRestore("level.dat", "region/", "region");
+    }
+
+    @Test
+    public void deleteRequiresAnExistingSlot() throws Exception {
+        for (String name : new String[]{"notes", "slot-20000101-000000"}) {
+            Path note = Files.createFile(slots.resolve(name + ".txt"));
+            harness.executeCommand(op, "/backup delete " + name);
+            assertTrue(Files.exists(note));
+        }
+        String slot = ext.makeBackup("remove me");
+        harness.executeCommand(op, "/backup delete " + slot);
+        assertFalse(Files.exists(slots.resolve(slot + ".zip")));
+        assertFalse(Files.exists(slots.resolve(slot + ".txt")));
+    }
+
+    @Test
+    public void ignoresDirectoriesDuringRetention() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "2"));
+        String good = ext.makeBackup("");
+        Path directory = Files.createDirectory(slots.resolve("slot-99991231-235959.zip"));
+        ext.makeBackup("");
+        assertTrue(Files.isDirectory(directory));
+        assertTrue(ext.listSlotNames().contains(good));
+        assertEquals(2, ext.listSlotNames().size());
+    }
+
+    @Test
+    public void failedCommentLeavesNoPartialBackup() throws Exception {
+        Files.createFile(slots.resolve("slot-99991231-235959.zip"));
+        Path conflict = Files.createDirectory(slots.resolve("slot-99991231-235959-1.txt"));
+        try {
+            ext.makeBackup("comment");
+            fail("Expected comment conflict");
+        } catch (java.util.concurrent.ExecutionException expected) {
+            assertTrue(expected.getCause() instanceof IOException);
+        }
+        assertTrue(Files.isDirectory(conflict));
+        try (java.util.stream.Stream<Path> files = Files.list(slots)) {
+            assertEquals(2, files.count());
+        }
+    }
+
+    @Test
+    public void preservesNestedSessionLock() throws Exception {
+        Files.createFile(Files.createDirectory(level.getParent().resolve("data")).resolve("session.lock"));
+        try (ZipFile zip = new ZipFile(slots.resolve(ext.makeBackup("") + ".zip").toFile())) {
+            assertNotNull(zip.getEntry("data/session.lock"));
+        }
+    }
+
+    @Test
+    public void rejectsLiteralBackslashesInsteadOfChangingPaths() throws Exception {
+        org.junit.Assume.assumeTrue(java.io.File.separatorChar == '/');
+        Files.createFile(level.getParent().resolve("a\\b"));
+        try {
+            ext.makeBackup("");
+            fail("Expected nonportable path rejection");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("backslash"));
+        }
+        assertTrue(ext.listSlotNames().isEmpty());
     }
 }

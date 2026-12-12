@@ -3,10 +3,11 @@ package dev.mccextensions.backups;
 import dev.mccextensions.api.Extension;
 import dev.mccextensions.api.ExtensionContext;
 import dev.mccextensions.api.WorldContext;
-import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.api.command.CommandCompletions;
+import dev.mccextensions.api.command.CommandSender;
 import dev.mccextensions.api.command.CommandSpec;
 import dev.mccextensions.api.command.TextComponent;
+import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.api.rule.RuleCategoryTag;
 import dev.mccextensions.api.rule.RuleDefinition;
 import dev.mccextensions.api.rule.RuleHandle;
@@ -14,24 +15,32 @@ import dev.mccextensions.api.rule.ValidationResult;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.util.regex.Pattern;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.math.BigInteger;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.CompletableFuture;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 public final class BackupsExtension implements Extension {
+    private static final Pattern SLOT = Pattern.compile("slot-[0-9]{8}-[0-9]{6}(-[0-9]+)?");
     private static final DateTimeFormatter SLOT_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
 
@@ -97,7 +106,12 @@ public final class BackupsExtension implements Extension {
                     if (c.args().length == 2 && ("info".equalsIgnoreCase(c.args()[0])
                             || "delete".equalsIgnoreCase(c.args()[0])
                             || "restore".equalsIgnoreCase(c.args()[0]))) {
-                        return CommandCompletions.matchingPrefix(c.args()[1], listSlotNames());
+                        try {
+                            return CommandCompletions.matchingPrefix(c.args()[1], listSlotNames());
+                        } catch (UncheckedIOException failure) {
+                            ctx.logger().warning("Cannot list backup slots: " + failure.getMessage());
+                            return Collections.emptyList();
+                        }
                     }
                     if (c.args().length == 3 && "restore".equalsIgnoreCase(c.args()[0])) {
                         return CommandCompletions.matchingPrefix(c.args()[2], "confirm");
@@ -106,7 +120,14 @@ public final class BackupsExtension implements Extension {
                 })
                 .executor(c -> {
                     if (c.args().length == 0 || "list".equalsIgnoreCase(c.args()[0])) {
-                        List<String> slots = listSlotNames();
+                        List<String> slots;
+                        try {
+                            slots = listSlotNames();
+                        } catch (UncheckedIOException failure) {
+                            c.sender().sendMessage("[Backups] Cannot list backup slots. Check the server log.");
+                            ctx.logger().warning(failure.getMessage());
+                            return;
+                        }
                         if (slots.isEmpty()) {
                             c.sender().sendMessage("[Backups] No backups available.");
                         } else {
@@ -115,14 +136,23 @@ public final class BackupsExtension implements Extension {
                         return;
                     }
                     String sub = c.args()[0];
+                    if (c.args().length >= 2 && ("delete".equalsIgnoreCase(sub) || "info".equalsIgnoreCase(sub)
+                            || "restore".equalsIgnoreCase(sub)) && !SLOT.matcher(c.args()[1]).matches()) {
+                        c.sender().sendMessage("[Backups] Invalid slot name.");
+                        return;
+                    }
                     if ("make".equalsIgnoreCase(sub)) {
                         String comment = c.args().length > 1 ? String.join(" ", java.util.Arrays.copyOfRange(c.args(), 1, c.args().length)) : "";
+                        if (busy.get()) {
+                            c.sender().sendMessage("[Backups] Backup or restore in progress.");
+                            return;
+                        }
                         startBackup(comment).whenComplete((slot, failure) -> ctx.server().runOnMainThread(() ->
                                 c.sender().sendMessage(failure == null ? "[Backups] Created backup slot: " + slot
                                         : "[Backups] Backup failed: " + failure)));
                     } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
-                        Path zip = resolveSlot(c.args()[1]);
-                        if (!Files.isRegularFile(zip)) {
+                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
+                        if (!isSlot(zip)) {
                             c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
                             return;
                         }
@@ -132,13 +162,17 @@ public final class BackupsExtension implements Extension {
                                 : "(none)";
                         c.sender().sendMessage("[Backups] " + c.args()[1] + " size=" + Files.size(zip) + " bytes, comment=" + comment);
                     } else if ("delete".equalsIgnoreCase(sub) && c.args().length >= 2) {
-                        Path zip = resolveSlot(c.args()[1]);
-                        boolean deleted = Files.deleteIfExists(zip);
-                        Files.deleteIfExists(backupsDir.resolve(c.args()[1] + ".txt"));
+                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
+                        if (busy.get()) {
+                            c.sender().sendMessage("[Backups] Backup or restore in progress.");
+                            return;
+                        }
+                        boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
+                        if (deleted) Files.deleteIfExists(backupsDir.resolve(c.args()[1] + ".txt"));
                         c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
                     } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 3 && "confirm".equalsIgnoreCase(c.args()[2])) {
-                        Path zip = resolveSlot(c.args()[1]);
-                        if (!Files.isRegularFile(zip)) {
+                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
+                        if (!isSlot(zip)) {
                             c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
                             return;
                         }
@@ -147,8 +181,7 @@ public final class BackupsExtension implements Extension {
                                     + " into an empty directory, verify level.dat, then move the old world aside and rename the extracted directory to " + levelName + " before starting.");
                             return;
                         }
-                        ctx.messages().broadcast(TextComponent.plain("[Backups] Staging restore of slot " + c.args()[1] + "; restarting server..."), "backups");
-                        ctx.lifecycle().requestStagedRestore(zip, levelName, true);
+                        restore(zip, c.sender());
                     } else {
                         c.sender().sendMessage("Usage: /backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>");
                     }
@@ -159,6 +192,75 @@ public final class BackupsExtension implements Extension {
     @Override
     public void onWorldsLoaded(WorldContext context) {
         this.levelName = context.levelName();
+    }
+
+    private void restore(Path zip, CommandSender sender) {
+        if (!busy.compareAndSet(false, true)) {
+            sender.sendMessage("[Backups] Backup or restore in progress.");
+            return;
+        }
+        try {
+            ctx.scheduler().runAsync(() -> {
+                try {
+                    verifyArchive(zip);
+                } catch (IOException | RuntimeException failure) {
+                    busy.set(false);
+                    ctx.logger().warning("Cannot restore " + zip + ": " + failure);
+                    ctx.server().runOnMainThread(() ->
+                            sender.sendMessage("[Backups] Archive verification failed. Restore cancelled."));
+                    return;
+                }
+                ctx.server().runOnMainThread(() -> stageRestore(zip, sender));
+            });
+        } catch (RuntimeException failure) {
+            busy.set(false);
+            throw failure;
+        }
+    }
+
+    private void stageRestore(Path zip, CommandSender sender) {
+        try {
+            ctx.lifecycle().requestStagedRestore(zip, levelName, true);
+        } catch (RuntimeException failure) {
+            busy.set(false);
+            ctx.logger().warning("Cannot stage restore: " + failure);
+            sender.sendMessage("[Backups] Could not stage restore.");
+            return;
+        }
+        ctx.messages().broadcast(TextComponent.plain("[Backups] Restoring " + zip.getFileName()
+                + "; restarting server..."), "backups");
+    }
+
+    private static void verifyArchive(Path path) throws IOException {
+        try (ZipFile archive = new ZipFile(path.toFile());
+             ZipInputStream stream = new ZipInputStream(Files.newInputStream(path))) {
+            Set<String> names = new HashSet<>();
+            Set<String> directories = new HashSet<>();
+            ZipEntry entry;
+            while ((entry = stream.getNextEntry()) != null) {
+                String name = entry.getName();
+                ZipEntry metadata = archive.getEntry(name);
+                if (metadata == null || !names.add(name) || name.startsWith("/") || name.contains("\\")
+                        || name.isEmpty() || name.contains("//") || ("/" + name + "/").contains("/./")
+                        || ("/" + name + "/").contains("/../") || directories.contains(name)) {
+                    throw new IOException("Invalid ZIP entry: " + name);
+                }
+                for (int slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1)) {
+                    String parent = name.substring(0, slash);
+                    if (names.contains(parent)) throw new IOException("File used as directory: " + parent);
+                    directories.add(parent);
+                }
+                stream.closeEntry(); // Drain the entry and verify its CRC.
+                if (entry.getCrc() != metadata.getCrc() || entry.getSize() != metadata.getSize()) {
+                    throw new IOException("ZIP metadata mismatch: " + name);
+                }
+            }
+            if (names.size() != archive.size() || !names.contains("level.dat")
+                    || archive.getEntry("level.dat").getSize() <= 0) {
+                throw new IOException("Incomplete world archive");
+            }
+            LevelData.validate(archive.getInputStream(archive.getEntry("level.dat")));
+        }
     }
 
     public String makeBackup(String comment) throws Exception {
@@ -187,10 +289,21 @@ public final class BackupsExtension implements Extension {
             ctx.worldSave().withConsistentSnapshot(world -> {
                 try (Stream<Path> files = Files.walk(world)) {
                     for (Path file : (Iterable<Path>) files::iterator) {
-                        if ("session.lock".equals(file.getFileName().toString())) continue;
+                        if (file.equals(world.resolve("session.lock"))) continue;
+                        if (file.getFileName().toString().contains("\\")) {
+                            throw new IOException("Cannot preserve backslash in ZIP path: " + file);
+                        }
+                        if (Files.isSymbolicLink(file)) {
+                            throw new IOException("Cannot snapshot symbolic link: " + file);
+                        }
                         if (!file.equals(world)) Files.copy(file, snapshot.resolve(world.relativize(file)));
                     }
                 }
+                Path level = snapshot.resolve("level.dat");
+                if (!Files.isRegularFile(level) || Files.size(level) == 0) {
+                    throw new IOException("World requires a nonempty level.dat");
+                }
+                LevelData.validate(Files.newInputStream(level));
             });
             ctx.scheduler().runAsync(() -> {
                 try {
@@ -211,14 +324,21 @@ public final class BackupsExtension implements Extension {
         String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
         Path targetZip = backupsDir.resolve(slotId + ".zip");
         Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
+        Path note = backupsDir.resolve(slotId + ".txt");
+        boolean createdNote = false;
         try {
             zipDirectory(snapshot, tmpZip);
+            if (comment != null && !comment.trim().isEmpty()) {
+                Files.createFile(note);
+                createdNote = true;
+                Files.write(note, comment.trim().getBytes(StandardCharsets.UTF_8));
+            }
             Files.move(tmpZip, targetZip);
+        } catch (IOException failure) {
+            if (createdNote) Files.deleteIfExists(note);
+            throw failure;
         } finally {
             Files.deleteIfExists(tmpZip);
-        }
-        if (comment != null && !comment.trim().isEmpty()) {
-            Files.write(backupsDir.resolve(slotId + ".txt"), comment.trim().getBytes(StandardCharsets.UTF_8));
         }
         pruneOldSlots(limit);
         return slotId;
@@ -227,21 +347,22 @@ public final class BackupsExtension implements Extension {
     public List<String> listSlotNames() {
         List<String> out = new ArrayList<>();
         try (Stream<Path> s = Files.list(backupsDir)) {
-            s.filter(p -> p.getFileName().toString().endsWith(".zip"))
+            s.filter(BackupsExtension::isSlot)
              .map(p -> p.getFileName().toString().replaceFirst("[.]zip$", ""))
-             .filter(name -> name.matches("slot-[0-9]{8}-[0-9]{6}(-[0-9]+)?"))
              .sorted(BackupsExtension::newestFirst)
              .forEach(out::add);
-        } catch (IOException ignored) {
+        } catch (IOException failure) {
+            throw new UncheckedIOException("Cannot list " + backupsDir + ": " + failure, failure);
         }
         return out;
     }
 
     static String nextSlot(String base, List<String> newestFirst) {
-        for (String slot : newestFirst) {
-            if (slot.startsWith(base)) return base + "-" + suffix(slot).add(BigInteger.ONE);
-        }
-        return base;
+        if (newestFirst.isEmpty()) return base;
+        String latest = newestFirst.get(0);
+        String timestamp = latest.substring(0, 20);
+        if (base.compareTo(timestamp) > 0) return base;
+        return timestamp + "-" + suffix(latest).add(BigInteger.ONE);
     }
 
     static int newestFirst(String left, String right) {
@@ -254,19 +375,18 @@ public final class BackupsExtension implements Extension {
         return slot.length() == 20 ? BigInteger.ZERO : new BigInteger(slot.substring(21));
     }
 
-    private Path resolveSlot(String slotId) {
-        Path p = backupsDir.resolve(slotId + ".zip").normalize();
-        if (!p.startsWith(backupsDir.normalize())) {
-            throw new SecurityException("Invalid slot name: " + slotId);
-        }
-        return p;
+    private static boolean isSlot(Path path) {
+        String name = path.getFileName().toString();
+        return name.endsWith(".zip") && SLOT.matcher(name.substring(0, name.length() - 4)).matches()
+                && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
     }
 
     private void pruneOldSlots(int limit) throws IOException {
         List<String> slots = listSlotNames();
         for (int i = limit; i < slots.size(); i++) {
-            Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"));
-            Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".txt"));
+            if (Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"))) {
+                Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".txt"));
+            }
         }
     }
 
