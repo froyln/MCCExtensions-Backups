@@ -55,6 +55,8 @@ public class BackupsTest {
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertFalse(harness.isShutdownRequested());
         assertTrue(op.plainMessages().get(0).contains("MCDReforged"));
+        assertTrue(op.plainMessages().get(0).contains(slot + ".zip"));
+        assertNull(harness.lastStagedRestoreArchive());
     }
 
     @Test

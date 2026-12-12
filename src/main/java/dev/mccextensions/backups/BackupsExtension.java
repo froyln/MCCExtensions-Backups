@@ -121,7 +121,8 @@ public final class BackupsExtension implements Extension {
                             return;
                         }
                         if (ctx.lifecycle().isManagedByExternalSupervisor()) {
-                            c.sender().sendMessage("[Backups] Live restore is disabled under MCDReforged. Stop the server and run: java -jar mccextensions.jar backup-apply");
+                            c.sender().sendMessage("[Backups] Live restore is disabled under MCDReforged. Stop the server and disable automatic restarts. Extract " + zip.getFileName()
+                                    + " into an empty directory, verify level.dat, then move the old world aside and rename the extracted directory to " + levelName + " before starting.");
                             return;
                         }
                         ctx.messages().broadcast(TextComponent.plain("[Backups] Staging restore of slot " + c.args()[1] + "; restarting server..."), "backups");
