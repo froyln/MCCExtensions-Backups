@@ -46,6 +46,7 @@ public final class BackupsExtension implements Extension {
 
     private ExtensionContext ctx;
     private Path backupsDir;
+    private volatile Path worldDirectory;
     private volatile String levelName = "world";
     private int elapsedTicks;
     private RuleHandle<Integer> maxSlots;
@@ -192,6 +193,7 @@ public final class BackupsExtension implements Extension {
     @Override
     public void onWorldsLoaded(WorldContext context) {
         this.levelName = context.levelName();
+        this.worldDirectory = context.worldDirectory().toAbsolutePath().normalize();
     }
 
     private void restore(Path zip, CommandSender sender) {
@@ -239,7 +241,8 @@ public final class BackupsExtension implements Extension {
         }
     }
 
-    private static void verifyArchive(Path path) throws IOException {
+    private void verifyArchive(Path path) throws IOException {
+        if (worldDirectory == null) throw new IOException("World directory unavailable");
         try (ZipFile archive = new ZipFile(path.toFile());
              ZipInputStream stream = new ZipInputStream(Files.newInputStream(path))) {
             Set<String> names = new HashSet<>();
@@ -248,6 +251,9 @@ public final class BackupsExtension implements Extension {
             while ((entry = stream.getNextEntry()) != null) {
                 String name = entry.getName();
                 checkZipPath(name);
+                if (worldDirectory.resolve(name).toString().getBytes(StandardCharsets.UTF_8).length > 4095) {
+                    throw new IOException("Restored path exceeds 4095 UTF-8 bytes");
+                }
                 ZipEntry metadata = archive.getEntry(name);
                 if (metadata == null || !names.add(name) || name.startsWith("/") || name.contains("\\")
                         || name.isEmpty() || name.contains("//") || ("/" + name + "/").contains("/./")

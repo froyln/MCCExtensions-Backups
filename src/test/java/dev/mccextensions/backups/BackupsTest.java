@@ -369,4 +369,10 @@ public class BackupsTest {
         }
         assertTrue(ext.listSlotNames().isEmpty());
     }
+
+    @Test
+    public void refusesExcessiveTotalPathBeforeShutdown() throws Exception {
+        rejectRestore("level.dat", String.join("/", java.util.Collections.nCopies(32,
+                String.join("", java.util.Collections.nCopies(128, "a")))));
+    }
 }
