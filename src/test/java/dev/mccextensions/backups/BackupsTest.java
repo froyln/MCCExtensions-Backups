@@ -320,6 +320,15 @@ public class BackupsTest {
     }
 
     @Test
+    public void manualDeletionLeavesCommentDirectory() throws Exception {
+        String id = ext.makeBackup("");
+        Path directory = Files.createDirectory(slots.resolve(id + ".txt"));
+        harness.executeCommand(op, "/backup delete " + id);
+        assertTrue(Files.isDirectory(directory));
+        assertTrue(ext.listSlotNames().isEmpty());
+    }
+
+    @Test
     public void preservesNestedSessionLock() throws Exception {
         Files.createFile(Files.createDirectory(level.getParent().resolve("data")).resolve("session.lock"));
         try (ZipFile zip = new ZipFile(slots.resolve(ext.makeBackup("") + ".zip").toFile())) {

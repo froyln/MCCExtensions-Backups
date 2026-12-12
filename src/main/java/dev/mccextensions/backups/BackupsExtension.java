@@ -157,7 +157,7 @@ public final class BackupsExtension implements Extension {
                             return;
                         }
                         Path commentFile = backupsDir.resolve(c.args()[1] + ".txt");
-                        String comment = Files.isRegularFile(commentFile)
+                        String comment = Files.isRegularFile(commentFile, LinkOption.NOFOLLOW_LINKS)
                                 ? new String(Files.readAllBytes(commentFile), StandardCharsets.UTF_8).trim()
                                 : "(none)";
                         c.sender().sendMessage("[Backups] " + c.args()[1] + " size=" + Files.size(zip) + " bytes, comment=" + comment);
@@ -168,7 +168,7 @@ public final class BackupsExtension implements Extension {
                             return;
                         }
                         boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
-                        if (deleted) Files.deleteIfExists(backupsDir.resolve(c.args()[1] + ".txt"));
+                        if (deleted) deleteComment(c.args()[1]);
                         c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
                     } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 3 && "confirm".equalsIgnoreCase(c.args()[2])) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
@@ -395,11 +395,16 @@ public final class BackupsExtension implements Extension {
                 && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
     }
 
+    private void deleteComment(String slot) throws IOException {
+        Path note = backupsDir.resolve(slot + ".txt");
+        if (Files.isRegularFile(note, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(note);
+    }
+
     private void pruneOldSlots(int limit) throws IOException {
         List<String> slots = listSlotNames();
         for (int i = limit; i < slots.size(); i++) {
             if (Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"))) {
-                Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".txt"));
+                deleteComment(slots.get(i));
             }
         }
     }
