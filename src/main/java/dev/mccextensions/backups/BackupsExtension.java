@@ -331,6 +331,12 @@ public final class BackupsExtension implements Extension {
 
     private String writeArchive(Path snapshot, String comment, int limit) throws IOException {
         String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
+        while ((comment != null && !comment.trim().isEmpty()
+                && Files.exists(backupsDir.resolve(slotId + ".txt"), LinkOption.NOFOLLOW_LINKS))
+                || Files.exists(backupsDir.resolve(slotId + ".zip"), LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(backupsDir.resolve(slotId + ".zip.tmp"), LinkOption.NOFOLLOW_LINKS)) {
+            slotId = slotId.substring(0, 20) + "-" + suffix(slotId).add(BigInteger.ONE);
+        }
         Path targetZip = backupsDir.resolve(slotId + ".zip");
         Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
         Path note = backupsDir.resolve(slotId + ".txt");

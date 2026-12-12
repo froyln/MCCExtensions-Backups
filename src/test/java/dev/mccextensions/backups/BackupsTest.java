@@ -271,19 +271,19 @@ public class BackupsTest {
     }
 
     @Test
-    public void failedCommentLeavesNoPartialBackup() throws Exception {
-        Files.createFile(slots.resolve("slot-99991231-235959.zip"));
-        Path conflict = Files.createDirectory(slots.resolve("slot-99991231-235959-1.txt"));
-        try {
-            ext.makeBackup("comment");
-            fail("Expected comment conflict");
-        } catch (java.util.concurrent.ExecutionException expected) {
-            assertTrue(expected.getCause() instanceof IOException);
-        }
+    public void skipsOccupiedNamesDuringClockRollback() throws Exception {
+        String base = "slot-99991231-235959";
+        Files.createFile(slots.resolve(base + ".zip"));
+        Path conflict = Files.createDirectory(slots.resolve(base + "-1.txt"));
+        Path orphan = Files.write(slots.resolve(base + "-2.txt"), new byte[]{1});
+        Path temporary = Files.createFile(slots.resolve(base + "-3.zip.tmp"));
+        assertTrue(harness.setRule("backupAutoIntervalMinutes", "1"));
+        for (int i = 1; i <= 1200; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
+        assertTrue(Files.isRegularFile(slots.resolve(base + "-4.zip")));
+        assertEquals("Automatic backup", new String(Files.readAllBytes(slots.resolve(base + "-4.txt")), StandardCharsets.UTF_8));
         assertTrue(Files.isDirectory(conflict));
-        try (java.util.stream.Stream<Path> files = Files.list(slots)) {
-            assertEquals(2, files.count());
-        }
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(orphan));
+        assertTrue(Files.exists(temporary));
     }
 
     @Test
