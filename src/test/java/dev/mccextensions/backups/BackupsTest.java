@@ -21,6 +21,7 @@ public class BackupsTest {
     public void createsConsistentBackupAndStagesRestoreSafely() throws Exception {
         MockServerHarness harness = new MockServerHarness(tmp.newFolder().toPath());
         Files.write(harness.worldDirectory().resolve("level.dat"), "world-data".getBytes(StandardCharsets.UTF_8));
+        Files.createFile(harness.worldDirectory().resolve("session.lock"));
         Files.write(harness.worldDirectory().resolve("carpet.conf"), "pushLimit 16\n".getBytes(StandardCharsets.UTF_8));
 
         ExtensionMetadata meta = ExtensionMetadata.parse("{"
@@ -37,6 +38,11 @@ public class BackupsTest {
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertTrue(harness.isShutdownRequested());
         assertNotNull(harness.lastStagedRestoreArchive());
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(harness.lastStagedRestoreArchive().toFile())) {
+            assertEquals(10, zip.getEntry("level.dat").getSize());
+            assertNotNull(zip.getEntry("carpet.conf"));
+            assertNull(zip.getEntry("session.lock"));
+        }
     }
 
     @Test

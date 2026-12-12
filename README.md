@@ -15,6 +15,8 @@
 - Consistent snapshots via `WorldSaveService` (main-thread player/chunk flush + `ThreadedFileIOBase` drain + off-thread ZIP)
 - Safe launcher-coordinated staged restore in standalone mode; explicit refusal + manual offline restore instructions under MCDReforged
 
+The server pauses while copying the flushed world. Compression runs asynchronously on that copy. Allow disk space for both the copy and ZIP.
+
 ## Installation
 
 Download `backups-<version>.jar` from [Releases](https://github.com/froyln/MCCExtensions-Backups/releases), copy it into `mccextensions/extensions/`, and restart the server.

@@ -24,6 +24,8 @@ import java.util.Collections;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.Comparator;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -96,8 +98,9 @@ public final class BackupsExtension implements Extension {
                     String sub = c.args()[0];
                     if ("make".equalsIgnoreCase(sub)) {
                         String comment = c.args().length > 1 ? String.join(" ", java.util.Arrays.copyOfRange(c.args(), 1, c.args().length)) : "";
-                        String slot = makeBackup(comment);
-                        c.sender().sendMessage("[Backups] Created backup slot: " + slot);
+                        startBackup(comment).whenComplete((slot, failure) -> ctx.server().runOnMainThread(() ->
+                                c.sender().sendMessage(failure == null ? "[Backups] Created backup slot: " + slot
+                                        : "[Backups] Backup failed: " + failure)));
                     } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
                         Path zip = resolveSlot(c.args()[1]);
                         if (!Files.isRegularFile(zip)) {
@@ -140,27 +143,66 @@ public final class BackupsExtension implements Extension {
     }
 
     public String makeBackup(String comment) throws Exception {
+        return startBackup(comment).get();
+    }
+
+    private CompletableFuture<String> startBackup(String comment) throws Exception {
         if (!busy.compareAndSet(false, true)) {
             throw new IllegalStateException("A backup operation is already in progress");
         }
+        CompletableFuture<String> result = new CompletableFuture<>();
         try {
-            String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
-            Path targetZip = backupsDir.resolve(slotId + ".zip");
-            Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
-            try {
-                ctx.worldSave().withConsistentSnapshot(worldDir -> zipDirectory(worldDir, tmpZip));
-                Files.move(tmpZip, targetZip);
-            } finally {
-                Files.deleteIfExists(tmpZip);
-            }
-            if (comment != null && !comment.trim().isEmpty()) {
-                Files.write(backupsDir.resolve(slotId + ".txt"), comment.trim().getBytes(StandardCharsets.UTF_8));
-            }
-            pruneOldSlots();
-            return slotId;
-        } finally {
+            int limit = maxSlots.get();
+            Path snapshot = Files.createTempDirectory(backupsDir, ".snapshot-");
+            result.whenComplete((slot, failure) -> {
+                try (Stream<Path> files = Files.walk(snapshot)) {
+                    for (Path file : (Iterable<Path>) files.sorted(Comparator.reverseOrder())::iterator) {
+                        Files.deleteIfExists(file);
+                    }
+                } catch (IOException e) {
+                    ctx.logger().warning("Cannot clean snapshot " + snapshot + ": " + e);
+                } finally {
+                    busy.set(false);
+                }
+            });
+            ctx.worldSave().withConsistentSnapshot(world -> {
+                try (Stream<Path> files = Files.walk(world)) {
+                    for (Path file : (Iterable<Path>) files::iterator) {
+                        if ("session.lock".equals(file.getFileName().toString())) continue;
+                        if (!file.equals(world)) Files.copy(file, snapshot.resolve(world.relativize(file)));
+                    }
+                }
+            });
+            ctx.scheduler().runAsync(() -> {
+                try {
+                    result.complete(writeArchive(snapshot, comment, limit));
+                } catch (Exception failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+            return result;
+        } catch (Exception failure) {
+            result.completeExceptionally(failure);
             busy.set(false);
+            throw failure;
         }
+    }
+
+    private String writeArchive(Path snapshot, String comment, int limit) throws IOException {
+        String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
+        Path targetZip = backupsDir.resolve(slotId + ".zip");
+        Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
+        try {
+            zipDirectory(snapshot, tmpZip);
+            Files.move(tmpZip, targetZip);
+        } finally {
+            Files.deleteIfExists(tmpZip);
+        }
+        if (comment != null && !comment.trim().isEmpty()) {
+            Files.write(backupsDir.resolve(slotId + ".txt"), comment.trim().getBytes(StandardCharsets.UTF_8));
+        }
+        pruneOldSlots(limit);
+        return slotId;
     }
 
     public List<String> listSlotNames() {
@@ -201,9 +243,8 @@ public final class BackupsExtension implements Extension {
         return p;
     }
 
-    private void pruneOldSlots() throws IOException {
+    private void pruneOldSlots(int limit) throws IOException {
         List<String> slots = listSlotNames();
-        int limit = maxSlots.get();
         for (int i = limit; i < slots.size(); i++) {
             Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".zip"));
             Files.deleteIfExists(backupsDir.resolve(slots.get(i) + ".txt"));
@@ -215,7 +256,6 @@ public final class BackupsExtension implements Extension {
              Stream<Path> walk = Files.walk(sourceDir)) {
             for (Path p : (Iterable<Path>) walk::iterator) {
                 if (Files.isDirectory(p)) continue;
-                if ("session.lock".equals(p.getFileName().toString())) continue;
                 String rel = sourceDir.relativize(p).toString().replace('\\', '/');
                 zos.putNextEntry(new ZipEntry(rel));
                 Files.copy(p, zos);
