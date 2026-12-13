@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
@@ -181,9 +182,14 @@ public final class BackupsExtension implements Extension {
                             c.sender().sendMessage("[Backups] Backup or restore in progress.");
                             return;
                         }
-                        boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
-                        if (deleted) deleteComment(c.args()[1]);
-                        c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
+                        try (FileChannel lock = lockSlots()) {
+                            boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
+                            if (deleted) deleteComment(c.args()[1]);
+                            c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
+                        } catch (IOException | OverlappingFileLockException failure) {
+                            ctx.logger().warning("Cannot delete " + zip + ": " + failure);
+                            c.sender().sendMessage("[Backups] Could not complete deletion. Check the server log.");
+                        }
                     } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 3 && "confirm".equalsIgnoreCase(c.args()[2])) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
                         if (!isSlot(zip)) {

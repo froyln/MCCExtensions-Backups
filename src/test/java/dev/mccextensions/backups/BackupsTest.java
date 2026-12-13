@@ -566,4 +566,18 @@ public class BackupsTest {
         harness.executeCommand(op, "/backup make");
         assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("Backup failed"));
     }
+
+    @Test
+    public void deleteHonorsSlotLock() throws Exception {
+        String id = ext.makeBackup("keep");
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                slots.getParent().resolve("slots.lock"), java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock lock = channel.lock()) {
+            harness.executeCommand(op, "/backup delete " + id);
+            assertTrue(Files.exists(slots.resolve(id + ".zip")));
+            assertTrue(Files.exists(slots.resolve(id + ".txt")));
+        }
+        harness.executeCommand(op, "/backup delete " + id);
+        assertTrue(ext.listSlotNames().isEmpty());
+    }
 }
