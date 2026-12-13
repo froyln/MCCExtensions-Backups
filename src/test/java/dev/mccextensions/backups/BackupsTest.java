@@ -424,7 +424,7 @@ public class BackupsTest {
             ext.makeBackup("");
             fail("Accepted region file");
         } catch (java.util.concurrent.ExecutionException expected) {
-            assertTrue(expected.getCause().getMessage().contains("region directory"));
+            assertTrue(expected.getCause().getMessage().contains("world directory"));
         }
         assertTrue(ext.listSlotNames().isEmpty());
         rejectRestore("level.dat", "region");
@@ -554,6 +554,15 @@ public class BackupsTest {
         rejectRestore("level.dat", "region/r.0.0.mca/");
         rejectRestore("level.dat", "DIM-1/region/r.-2.3.mca/child");
         Files.createDirectories(level.getParent().resolve("region/r.0.0.mca"));
+        harness.executeCommand(op, "/backup make");
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("Backup failed"));
+    }
+
+    @Test
+    public void rejectsFileInPlaceOfDimensionDirectory() throws Exception {
+        rejectRestore("level.dat", "DIM-1");
+        rejectRestore("level.dat", "DIM1");
+        Files.createFile(level.getParent().resolve("DIM-1"));
         harness.executeCommand(op, "/backup make");
         assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("Backup failed"));
     }

@@ -44,7 +44,7 @@ import java.util.zip.ZipOutputStream;
 public final class BackupsExtension implements Extension {
     private static final Pattern REGION_FILE = Pattern.compile("(?:DIM-?[0-9]+/)?region/r[.]-?[0-9]+[.]-?[0-9]+[.]mca");
     private static final Pattern REGION_CHILD = Pattern.compile(REGION_FILE.pattern() + "/");
-    private static final Pattern REGION_DIR = Pattern.compile("(?:DIM-?[0-9]+/)?region");
+    private static final Pattern WORLD_DIRECTORY = Pattern.compile("DIM-?[0-9]+|(?:DIM-?[0-9]+/)?region");
     private static final Pattern SLOT = Pattern.compile("slot-[0-9]{8}-[0-9]{6}(-[0-9]{1,32})?");
     private static final DateTimeFormatter SLOT_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
@@ -248,7 +248,7 @@ public final class BackupsExtension implements Extension {
 
     private static void checkZipPath(String name) throws IOException {
         if (REGION_CHILD.matcher(name).lookingAt()) throw new IOException("Expected a region file: " + name);
-        if (REGION_DIR.matcher(name).matches()) throw new IOException("Expected a region directory: " + name);
+        if (WORLD_DIRECTORY.matcher(name).matches()) throw new IOException("Expected a world directory: " + name);
         for (String part : name.split("/")) {
             if (part.getBytes(StandardCharsets.UTF_8).length > 255) {
                 throw new IOException("ZIP path component exceeds 255 UTF-8 bytes: " + part);
