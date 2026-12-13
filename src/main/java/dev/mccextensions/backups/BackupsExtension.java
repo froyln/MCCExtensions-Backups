@@ -409,9 +409,8 @@ public final class BackupsExtension implements Extension {
         while (Files.exists(backupsDir.resolve(slotId + ".txt"), LinkOption.NOFOLLOW_LINKS)
                 || Files.exists(backupsDir.resolve(slotId + ".zip"), LinkOption.NOFOLLOW_LINKS)
                 || Files.exists(backupsDir.resolve(slotId + ".zip.tmp"), LinkOption.NOFOLLOW_LINKS)) {
-            slotId = slotId.substring(0, 20) + "-" + suffix(slotId).add(BigInteger.ONE);
+            slotId = incrementSlot(slotId);
         }
-        if (!SLOT.matcher(slotId).matches()) throw new IOException("Slot suffix exhausted");
         Path targetZip = backupsDir.resolve(slotId + ".zip");
         Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
         Path note = backupsDir.resolve(slotId + ".txt");
@@ -457,7 +456,13 @@ public final class BackupsExtension implements Extension {
         String latest = newestFirst.get(0);
         String timestamp = latest.substring(0, 20);
         if (base.compareTo(timestamp) > 0) return base;
-        return timestamp + "-" + suffix(latest).add(BigInteger.ONE);
+        return incrementSlot(latest);
+    }
+
+    private static String incrementSlot(String slot) {
+        String timestamp = slot.substring(0, 20);
+        String next = timestamp + "-" + suffix(slot).add(BigInteger.ONE);
+        return SLOT.matcher(next).matches() ? next : timestamp;
     }
 
     static int newestFirst(String left, String right) {

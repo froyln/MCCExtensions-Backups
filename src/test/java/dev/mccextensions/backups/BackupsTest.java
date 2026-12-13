@@ -536,4 +536,16 @@ public class BackupsTest {
         }
         assertNotNull(ext.makeBackup(""));
     }
+
+    @Test
+    public void exhaustedSuffixDoesNotPreventMoreBackups() throws Exception {
+        String max = "slot-99991231-235959-" + String.join("", java.util.Collections.nCopies(32, "9"));
+        Path occupied = Files.createFile(slots.resolve(max + ".zip"));
+        String first = ext.makeBackup("");
+        String second = ext.makeBackup("");
+        assertNotEquals(first, second);
+        assertTrue(ext.listSlotNames().contains(first));
+        assertTrue(ext.listSlotNames().contains(second));
+        assertTrue(Files.isRegularFile(occupied));
+    }
 }
