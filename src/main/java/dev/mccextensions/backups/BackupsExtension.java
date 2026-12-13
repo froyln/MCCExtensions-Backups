@@ -2,6 +2,7 @@ package dev.mccextensions.backups;
 
 import dev.mccextensions.api.Extension;
 import dev.mccextensions.api.ExtensionContext;
+import dev.mccextensions.api.ShutdownContext;
 import dev.mccextensions.api.WorldContext;
 import dev.mccextensions.api.command.CommandCompletions;
 import dev.mccextensions.api.command.CommandSender;
@@ -52,6 +53,7 @@ public final class BackupsExtension implements Extension {
 
     private ExtensionContext ctx;
     private Path backupsDir;
+    private volatile FileChannel restoreLock;
     private volatile Path worldDirectory;
     private volatile String levelName = "world";
     private int elapsedTicks;
@@ -221,35 +223,54 @@ public final class BackupsExtension implements Extension {
             return;
         }
         try {
+            restoreLock = lockSlots();
             ctx.scheduler().runAsync(() -> {
                 try {
                     verifyArchive(zip);
+                    ctx.server().runOnMainThread(() -> stageRestore(zip, sender));
                 } catch (IOException | RuntimeException failure) {
-                    busy.set(false);
+                    releaseRestoreLock();
                     ctx.logger().warning("Cannot restore " + zip + ": " + failure);
                     ctx.server().runOnMainThread(() ->
                             sender.sendMessage("[Backups] Archive verification failed. Restore cancelled."));
-                    return;
                 }
-                ctx.server().runOnMainThread(() -> stageRestore(zip, sender));
             });
-        } catch (RuntimeException failure) {
-            busy.set(false);
-            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            releaseRestoreLock();
+            ctx.logger().warning("Cannot start restore: " + failure);
+            sender.sendMessage("[Backups] Cannot start restore. Check the server log.");
         }
     }
 
     private void stageRestore(Path zip, CommandSender sender) {
+        if (restoreLock == null) return;
         try {
             ctx.lifecycle().requestStagedRestore(zip, levelName, true);
         } catch (RuntimeException failure) {
-            busy.set(false);
+            releaseRestoreLock();
             ctx.logger().warning("Cannot stage restore: " + failure);
             sender.sendMessage("[Backups] Could not stage restore.");
             return;
         }
         ctx.messages().broadcast(TextComponent.plain("[Backups] Restoring " + zip.getFileName()
                 + "; restarting server..."), "backups");
+    }
+
+    @Override
+    public void onShutdown(ShutdownContext context) {
+        if (restoreLock != null) releaseRestoreLock();
+    }
+
+    private void releaseRestoreLock() {
+        FileChannel lock = restoreLock;
+        restoreLock = null;
+        try {
+            if (lock != null) lock.close();
+        } catch (IOException failure) {
+            ctx.logger().warning("Cannot release restore lock: " + failure);
+        } finally {
+            busy.set(false);
+        }
     }
 
     private static void checkZipPath(String name) throws IOException {

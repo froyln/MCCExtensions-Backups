@@ -63,6 +63,11 @@ public class BackupsTest {
         harness.loadExtension(ext, metadata());
     }
 
+    @org.junit.After
+    public void releaseLocks() {
+        harness.shutdownExtension(ext);
+    }
+
     private static ExtensionMetadata metadata() {
         return ExtensionMetadata.parse("{"
                 + "\"schemaVersion\":1,\"id\":\"backups\",\"name\":\"Backups\",\"version\":\"1.0.0\","
@@ -579,5 +584,34 @@ public class BackupsTest {
         }
         harness.executeCommand(op, "/backup delete " + id);
         assertTrue(ext.listSlotNames().isEmpty());
+    }
+
+    @Test
+    public void restoreHonorsSlotLock() throws Exception {
+        String id = ext.makeBackup("");
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                slots.getParent().resolve("slots.lock"), java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock lock = channel.lock()) {
+            harness.executeCommand(op, "/backup restore " + id + " confirm");
+            assertFalse(harness.isShutdownRequested());
+            assertNull(harness.lastStagedRestoreArchive());
+        }
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        assertTrue(harness.isShutdownRequested());
+    }
+
+    @Test
+    public void stagedRestoreReservesSlotUntilExtensionShutdown() throws Exception {
+        String id = ext.makeBackup("");
+        BackupsExtension other = new BackupsExtension();
+        MockServerHarness second = new MockServerHarness(root);
+        second.loadExtension(other, metadata());
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        assertTrue(harness.isShutdownRequested());
+        second.executeCommand(op, "/backup delete " + id);
+        assertTrue(Files.isRegularFile(harness.lastStagedRestoreArchive()));
+        harness.shutdownExtension(ext);
+        second.executeCommand(op, "/backup delete " + id);
+        assertFalse(Files.exists(slots.resolve(id + ".zip")));
     }
 }
