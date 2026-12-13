@@ -548,4 +548,13 @@ public class BackupsTest {
         assertTrue(ext.listSlotNames().contains(second));
         assertTrue(Files.isRegularFile(occupied));
     }
+
+    @Test
+    public void rejectsRegionFileUsedAsDirectory() throws Exception {
+        rejectRestore("level.dat", "region/r.0.0.mca/");
+        rejectRestore("level.dat", "DIM-1/region/r.-2.3.mca/child");
+        Files.createDirectories(level.getParent().resolve("region/r.0.0.mca"));
+        harness.executeCommand(op, "/backup make");
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("Backup failed"));
+    }
 }
