@@ -1,6 +1,7 @@
 package dev.mccextensions.backups;
 
 import dev.mccextensions.api.ExtensionMetadata;
+import dev.mccextensions.api.command.TextComponent;
 import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.testkit.MockServerHarness;
 import dev.mccextensions.testkit.TestCommandSender;
@@ -80,8 +81,12 @@ public class BackupsTest {
         Files.write(harness.worldDirectory().resolve("carpet.conf"), "pushLimit 16\n".getBytes(StandardCharsets.UTF_8));
 
         harness.executeCommand(op, "/backup make before perimeter");
+        assertEquals(1, harness.broadcasts().size());
+        assertTrue(harness.broadcasts().get(0).contains("The server is saving a backup"));
         assertEquals(1, ext.listSlotNames().size());
         String slot = ext.listSlotNames().get(0);
+        assertTrue(op.plainMessages().get(0).matches(
+                java.util.regex.Pattern.quote("[Backups] Created backup slot: ") + slot + " in [0-9]+[.][0-9]{3} seconds[.]"));
 
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertTrue(harness.isShutdownRequested());
@@ -134,6 +139,7 @@ public class BackupsTest {
         assertTrue(ext.listSlotNames().isEmpty());
         harness.fireEvent(new TickEvent(1200, TickEvent.Phase.END));
         assertEquals(1, ext.listSlotNames().size());
+        assertTrue(harness.broadcasts().isEmpty());
         assertTrue(harness.setRule("backupAutoIntervalMinutes", "0"));
         for (int i = 1201; i <= 2400; i++) harness.fireEvent(new TickEvent(i, TickEvent.Phase.END));
         assertEquals(1, ext.listSlotNames().size());
@@ -196,7 +202,7 @@ public class BackupsTest {
         harness.executeCommand(op, "/backup restore " + slot + " confirm");
         assertFalse(harness.isShutdownRequested());
         assertNull(harness.lastStagedRestoreArchive());
-        assertTrue(op.plainMessages().get(0).contains("verification failed"));
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("verification failed"));
         assertNotNull(ext.makeBackup(""));
     }
 
@@ -301,7 +307,7 @@ public class BackupsTest {
         Files.write(slots.resolve(base + "-1.txt"), "stale".getBytes(StandardCharsets.UTF_8));
         String slot = ext.makeBackup("");
         harness.executeCommand(op, "/backup info " + slot);
-        assertTrue(op.plainMessages().get(0).contains("comment=(none)"));
+        assertTrue(op.plainMessages().get(1).contains("No comment"));
     }
 
     @Test
@@ -388,6 +394,7 @@ public class BackupsTest {
     public void reportsSnapshotFailureToCommandSender() throws Exception {
         Files.delete(level);
         harness.executeCommand(op, "/backup make");
+        assertTrue(harness.broadcasts().get(0).contains("The server is saving a backup"));
         assertTrue(op.plainMessages().get(0).contains("Backup failed"));
         assertTrue(ext.listSlotNames().isEmpty());
     }
@@ -613,5 +620,42 @@ public class BackupsTest {
         harness.shutdownExtension(ext);
         second.executeCommand(op, "/backup delete " + id);
         assertFalse(Files.exists(slots.resolve(id + ".zip")));
+    }
+
+    @Test
+    public void formatsSizesInMegabytesAndGigabytes() {
+        assertEquals("<0.01 MB", BackupsExtension.formatSize(1));
+        assertEquals("1.50 MB", BackupsExtension.formatSize(1536 * 1024));
+        assertEquals("1.00 GB", BackupsExtension.formatSize(1L << 30));
+        assertEquals("5.50 GB", BackupsExtension.formatSize(11L << 29));
+    }
+
+    @Test
+    public void infoDisplaysTheSizeAndSavedComment() throws Exception {
+        String id = ext.makeBackup("#Backup De Prueba");
+        harness.executeCommand(op, "/backup info " + id);
+        String details = op.plainMessages().get(1);
+        assertTrue(details.contains("Slot 1  #Backup De Prueba"));
+        assertTrue(details.contains("MB"));
+        assertFalse(details.contains("bytes"));
+        assertEquals(TextComponent.Color.GOLD, op.messages().get(0).siblings().get(0).color());
+        assertEquals(TextComponent.Color.AQUA, op.messages().get(1).siblings().get(0).color());
+    }
+
+    @Test
+    public void restoreMenuAndPreviewKeepTheSelectedIdAndComment() throws Exception {
+        String id = ext.makeBackup("Backup De Prueba");
+        harness.executeCommand(op, "/backup restore");
+        assertTrue(op.plainMessages().get(1).contains("Slot 1  #Backup De Prueba"));
+        TextComponent link = op.messages().get(1).siblings().get(2);
+        assertEquals(TextComponent.ClickAction.SUGGEST_COMMAND, link.clickAction());
+        assertEquals("/backup restore " + id, link.clickValue());
+        ext.makeBackup("Newer");
+        harness.executeCommand(op, link.clickValue());
+        assertTrue(op.plainMessages().get(3).contains("Slot 2  #Backup De Prueba"));
+        assertFalse(harness.isShutdownRequested());
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        assertTrue(op.plainMessages().get(5).contains("Slot 2  #Backup De Prueba"));
+        assertEquals(slots.resolve(id + ".zip"), harness.lastStagedRestoreArchive());
     }
 }

@@ -7,7 +7,9 @@ import dev.mccextensions.api.WorldContext;
 import dev.mccextensions.api.command.CommandCompletions;
 import dev.mccextensions.api.command.CommandSender;
 import dev.mccextensions.api.command.CommandSpec;
+import dev.mccextensions.api.command.TextBuilder;
 import dev.mccextensions.api.command.TextComponent;
+import dev.mccextensions.api.command.TextComponent.Color;
 import dev.mccextensions.api.event.TickEvent;
 import dev.mccextensions.api.rule.RuleCategoryTag;
 import dev.mccextensions.api.rule.RuleDefinition;
@@ -34,6 +36,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -99,7 +102,7 @@ public final class BackupsExtension implements Extension {
             if (++elapsedTicks < minutes * 1200 || busy.get()) return;
             elapsedTicks = 0;
             try {
-                startBackup("Automatic backup").whenComplete((slot, failure) -> {
+                startBackup("Automatic backup", false).whenComplete((slot, failure) -> {
                     if (failure != null) ctx.logger().warning("Automatic backup failed: " + failure);
                 });
             } catch (Exception failure) {
@@ -108,7 +111,7 @@ public final class BackupsExtension implements Extension {
         });
 
         ctx.commands().register(CommandSpec.builder("backup")
-                .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>")
+                .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore [slot] [confirm]>")
                 .requiredOpLevel(2)
                 .completer(c -> {
                     if (c.args().length <= 1) {
@@ -131,84 +134,146 @@ public final class BackupsExtension implements Extension {
                     return Collections.emptyList();
                 })
                 .executor(c -> {
-                    if (c.args().length == 0 || "list".equalsIgnoreCase(c.args()[0])) {
+                    boolean restoreMenu = c.args().length == 1 && "restore".equalsIgnoreCase(c.args()[0]);
+                    if (restoreMenu || c.args().length == 0 || "list".equalsIgnoreCase(c.args()[0])) {
                         List<String> slots;
                         try {
                             slots = listSlotNames();
                         } catch (UncheckedIOException failure) {
-                            c.sender().sendMessage("[Backups] Cannot list backup slots. Check the server log.");
+                            c.sender().sendMessage(notice("Cannot list backup slots. Check the server log.", Color.RED));
                             ctx.logger().warning(failure.getMessage());
                             return;
                         }
                         if (slots.isEmpty()) {
-                            c.sender().sendMessage("[Backups] No backups available.");
+                            c.sender().sendMessage(notice("No backups available.", Color.YELLOW));
                         } else {
-                            c.sender().sendMessage("[Backups] Slots (" + slots.size() + "/" + maxSlots.get() + "): " + String.join(", ", slots));
+                            c.sender().sendMessage(header().append(restoreMenu ? "Restore" : "Slots", Color.WHITE)
+                                    .append("  " + slots.size() + " / " + maxSlots.get(), Color.GRAY).build());
+                            for (int i = 0; i < slots.size(); i++) {
+                                String id = slots.get(i);
+                                String command = "/backup " + (restoreMenu ? "restore " : "info ") + id;
+                                c.sender().sendMessage(slotLabel(i + 1, id)
+                                        .appendClickable("  " + id, Color.GRAY, command,
+                                                TextComponent.ClickAction.SUGGEST_COMMAND, command).build());
+                            }
                         }
                         return;
                     }
                     String sub = c.args()[0];
                     if (c.args().length >= 2 && ("delete".equalsIgnoreCase(sub) || "info".equalsIgnoreCase(sub)
                             || "restore".equalsIgnoreCase(sub)) && !SLOT.matcher(c.args()[1]).matches()) {
-                        c.sender().sendMessage("[Backups] Invalid slot name.");
+                        c.sender().sendMessage(notice("Invalid slot name.", Color.RED));
                         return;
                     }
                     if ("make".equalsIgnoreCase(sub)) {
                         String comment = c.args().length > 1 ? String.join(" ", java.util.Arrays.copyOfRange(c.args(), 1, c.args().length)) : "";
                         if (busy.get()) {
-                            c.sender().sendMessage("[Backups] Backup or restore in progress.");
+                            c.sender().sendMessage(notice("Backup or restore in progress.", Color.YELLOW));
                             return;
                         }
                         try {
-                            startBackup(comment).whenComplete((slot, failure) -> ctx.server().runOnMainThread(() ->
-                                    c.sender().sendMessage(failure == null ? "[Backups] Created backup slot: " + slot
-                                            : "[Backups] Backup failed: " + failure)));
+                            long started = System.nanoTime();
+                            startBackup(comment, true).whenComplete((slot, failure) -> {
+                                double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
+                                TextComponent message = failure == null
+                                        ? header().append("Created backup slot: ", Color.GREEN).append(slot, Color.AQUA)
+                                                .append(String.format(Locale.ROOT, " in %.3f seconds.", seconds), Color.YELLOW).build()
+                                        : notice("Backup failed: " + failure, Color.RED);
+                                ctx.server().runOnMainThread(() -> c.sender().sendMessage(message));
+                            });
                         } catch (Exception failure) {
                             ctx.logger().warning("Manual snapshot failed: " + failure);
-                            c.sender().sendMessage("[Backups] Backup failed. Check the server log.");
+                            c.sender().sendMessage(notice("Backup failed. Check the server log.", Color.RED));
                         }
                     } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
                         if (!isSlot(zip)) {
-                            c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
+                            c.sender().sendMessage(notice("Unknown slot: " + c.args()[1], Color.RED));
                             return;
                         }
-                        Path commentFile = backupsDir.resolve(c.args()[1] + ".txt");
-                        String comment = Files.isRegularFile(commentFile, LinkOption.NOFOLLOW_LINKS)
-                                ? new String(Files.readAllBytes(commentFile), StandardCharsets.UTF_8).trim()
-                                : "(none)";
-                        c.sender().sendMessage("[Backups] " + c.args()[1] + " size=" + Files.size(zip) + " bytes, comment=" + comment);
+                        c.sender().sendMessage(header().append("Backup info", Color.WHITE).build());
+                        c.sender().sendMessage(slotDetails(c.args()[1])
+                                .append("  |  ", Color.DARK_GRAY).append(formatSize(Files.size(zip)), Color.GREEN).build());
                     } else if ("delete".equalsIgnoreCase(sub) && c.args().length >= 2) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
                         if (busy.get()) {
-                            c.sender().sendMessage("[Backups] Backup or restore in progress.");
+                            c.sender().sendMessage(notice("Backup or restore in progress.", Color.YELLOW));
                             return;
                         }
                         try (FileChannel lock = lockSlots()) {
                             boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
                             if (deleted) deleteComment(c.args()[1]);
-                            c.sender().sendMessage(deleted ? "[Backups] Deleted slot " + c.args()[1] : "[Backups] Slot not found: " + c.args()[1]);
+                            c.sender().sendMessage(deleted ? notice("Deleted slot " + c.args()[1], Color.GREEN)
+                                    : notice("Slot not found: " + c.args()[1], Color.RED));
                         } catch (IOException | OverlappingFileLockException failure) {
                             ctx.logger().warning("Cannot delete " + zip + ": " + failure);
-                            c.sender().sendMessage("[Backups] Could not complete deletion. Check the server log.");
+                            c.sender().sendMessage(notice("Could not complete deletion. Check the server log.", Color.RED));
                         }
-                    } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 3 && "confirm".equalsIgnoreCase(c.args()[2])) {
+                    } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 2) {
                         Path zip = backupsDir.resolve(c.args()[1] + ".zip");
                         if (!isSlot(zip)) {
-                            c.sender().sendMessage("[Backups] Unknown slot: " + c.args()[1]);
+                            c.sender().sendMessage(notice("Unknown slot: " + c.args()[1], Color.RED));
                             return;
                         }
+                        String id = c.args()[1];
                         if (ctx.lifecycle().isManagedByExternalSupervisor()) {
-                            c.sender().sendMessage("[Backups] Live restore is disabled under MCDReforged. Stop the server and disable automatic restarts. Extract " + zip.getFileName()
-                                    + " into an empty directory, verify level.dat, then move the old world aside and rename the extracted directory to " + levelName + " before starting.");
+                            c.sender().sendMessage(notice("Live restore is disabled under MCDReforged. Use " + zip.getFileName(), Color.YELLOW));
+                            c.sender().sendMessage(slotDetails(id).build());
+                            c.sender().sendMessage(notice("Stop the server and disable automatic restarts. Extract the ZIP into an empty directory and verify level.dat.", Color.GRAY));
+                            c.sender().sendMessage(notice("Move the old world aside and rename the extracted directory to " + levelName + " before starting.", Color.GRAY));
                             return;
                         }
-                        restore(zip, c.sender());
+                        if (c.args().length != 3 || !"confirm".equalsIgnoreCase(c.args()[2])) {
+                            String command = "/backup restore " + id + " confirm";
+                            c.sender().sendMessage(notice("Restore will restart the server.", Color.YELLOW));
+                            c.sender().sendMessage(slotDetails(id).build());
+                            c.sender().sendMessage(TextBuilder.create().appendClickable("  " + command, Color.YELLOW,
+                                    "Suggest confirmation command", TextComponent.ClickAction.SUGGEST_COMMAND, command).build());
+                            return;
+                        }
+                        restore(zip, id, c.sender());
                     } else {
-                        c.sender().sendMessage("Usage: /backup <make [comment]|list|info <slot>|delete <slot>|restore <slot> confirm>");
+                        c.sender().sendMessage(notice("Usage: /backup <make | list | info | delete | restore>", Color.YELLOW));
                     }
                 })
                 .build());
+    }
+
+    private static TextBuilder header() {
+        return TextBuilder.create().append("[Backups] ", Color.GOLD);
+    }
+
+    private static TextComponent notice(String text, Color color) {
+        return header().append(text, color).build();
+    }
+
+    static String formatSize(long bytes) {
+        double mb = bytes / (1024.0 * 1024);
+        if (bytes > 0 && mb < 0.01) return "<0.01 MB";
+        return mb >= 1024 ? String.format(Locale.ROOT, "%.2f GB", mb / 1024)
+                : String.format(Locale.ROOT, "%.2f MB", mb);
+    }
+
+    private TextBuilder slotDetails(String id) {
+        int number = listSlotNames().indexOf(id) + 1;
+        return slotLabel(number, id).append("  " + id, Color.GRAY);
+    }
+
+    private TextBuilder slotLabel(int number, String id) {
+        TextBuilder label = TextBuilder.create().append(number > 0 ? "  Slot " + number : "  Slot", Color.AQUA);
+        Path file = backupsDir.resolve(id + ".txt");
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                String comment = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
+                if (!comment.isEmpty()) {
+                    return label.append("  " + (comment.startsWith("#") ? comment : "#" + comment), Color.YELLOW);
+                }
+            } catch (IOException failure) {
+                ctx.logger().warning("Cannot read backup comment: " + failure);
+                return label.append("  Comment unavailable", Color.RED);
+            }
+        }
+        return label.append("  No comment", Color.GRAY);
     }
 
     @Override
@@ -217,13 +282,15 @@ public final class BackupsExtension implements Extension {
         this.worldDirectory = context.worldDirectory().toAbsolutePath().normalize();
     }
 
-    private void restore(Path zip, CommandSender sender) {
+    private void restore(Path zip, String id, CommandSender sender) {
         if (!busy.compareAndSet(false, true)) {
-            sender.sendMessage("[Backups] Backup or restore in progress.");
+            sender.sendMessage(notice("Backup or restore in progress.", Color.YELLOW));
             return;
         }
         try {
             restoreLock = lockSlots();
+            sender.sendMessage(slotDetails(id)
+                    .append("  Verifying...", Color.YELLOW).build());
             ctx.scheduler().runAsync(() -> {
                 try {
                     verifyArchive(zip);
@@ -232,13 +299,13 @@ public final class BackupsExtension implements Extension {
                     releaseRestoreLock();
                     ctx.logger().warning("Cannot restore " + zip + ": " + failure);
                     ctx.server().runOnMainThread(() ->
-                            sender.sendMessage("[Backups] Archive verification failed. Restore cancelled."));
+                            sender.sendMessage(notice("Archive verification failed. Restore cancelled.", Color.RED)));
                 }
             });
         } catch (IOException | RuntimeException failure) {
             releaseRestoreLock();
             ctx.logger().warning("Cannot start restore: " + failure);
-            sender.sendMessage("[Backups] Cannot start restore. Check the server log.");
+            sender.sendMessage(notice("Cannot start restore. Check the server log.", Color.RED));
         }
     }
 
@@ -249,11 +316,11 @@ public final class BackupsExtension implements Extension {
         } catch (RuntimeException failure) {
             releaseRestoreLock();
             ctx.logger().warning("Cannot stage restore: " + failure);
-            sender.sendMessage("[Backups] Could not stage restore.");
+            sender.sendMessage(notice("Could not stage restore.", Color.RED));
             return;
         }
-        ctx.messages().broadcast(TextComponent.plain("[Backups] Restoring " + zip.getFileName()
-                + "; restarting server..."), "backups");
+        ctx.messages().broadcast(header().append("Restoring ", Color.YELLOW)
+                .append(zip.getFileName().toString(), Color.AQUA).append("  Restarting server...", Color.YELLOW).build(), "backups");
     }
 
     @Override
@@ -327,7 +394,7 @@ public final class BackupsExtension implements Extension {
     }
 
     public String makeBackup(String comment) throws Exception {
-        return startBackup(comment).get();
+        return startBackup(comment, false).get();
     }
 
     private FileChannel lockSlots() throws IOException {
@@ -366,7 +433,7 @@ public final class BackupsExtension implements Extension {
         }
     }
 
-    private CompletableFuture<String> startBackup(String comment) throws Exception {
+    private CompletableFuture<String> startBackup(String comment, boolean announce) throws Exception {
         if (!busy.compareAndSet(false, true)) {
             throw new IllegalStateException("A backup operation is already in progress");
         }
@@ -390,6 +457,9 @@ public final class BackupsExtension implements Extension {
                     busy.set(false);
                 }
             });
+            if (announce) {
+                ctx.messages().broadcast(notice("The server is saving a backup...", Color.YELLOW), "backups");
+            }
             ctx.worldSave().withConsistentSnapshot(world -> {
                 try (Stream<Path> files = Files.walk(world)) {
                     for (Path file : (Iterable<Path>) files::iterator) {
