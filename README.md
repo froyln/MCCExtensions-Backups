@@ -11,13 +11,21 @@
 ## Features
 
 - Real `/carpet` rules: `backupAutoIntervalMinutes`, `backupMaxSlots`
-- OP command: `/backup make [comment] | list | info <slot> | delete <slot> | restore <slot> confirm`
+- OP command: `/backup make [comment] | list | info <slot> | delete <slot> | restore [slot] | confirm`
 - Consistent snapshots via `WorldSaveService` (main-thread player/chunk flush + `ThreadedFileIOBase` drain + off-thread ZIP)
 - Safe launcher-coordinated staged restore in standalone mode; explicit refusal + manual offline restore instructions under MCDReforged
 
 The server pauses while copying the flushed world. Compression runs asynchronously on that copy. Allow disk space for both the copy and ZIP.
 
 Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMinutes` to zero to disable them.
+
+## Confirm a restore or deletion
+
+Run `/backup restore <slot>` or `/backup delete <slot>` and check the slot and comment. Click the green `/backup confirm` prompt to fill the chat input. Press Enter to proceed. Console operators can type the same command.
+
+Each prompt expires after 60 seconds and works once for the operator who requested it. Clicking fills in a request ID so an old prompt cannot confirm another action. Typing `/backup confirm` without an ID confirms the latest prompt. Opening the restore menu or making a new selection cancels the prior request.
+
+The extension reads the ZIP in the background before showing the prompt and again on confirmation. Large archives can take time. A changed SHA-256 checksum, file identity, modification time or displayed comment cancels the request. The old inline confirmation syntax no longer executes a restore.
 
 ## Backup and restore checks
 

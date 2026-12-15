@@ -88,7 +88,8 @@ public class BackupsTest {
         assertTrue(op.plainMessages().get(0).matches(
                 java.util.regex.Pattern.quote("[Backups] Created backup slot: ") + slot + " in [0-9]+[.][0-9]{3} seconds[.]"));
 
-        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        harness.executeCommand(op, "/backup restore " + slot);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(harness.isShutdownRequested());
         assertNotNull(harness.lastStagedRestoreArchive());
         try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(harness.lastStagedRestoreArchive().toFile())) {
@@ -103,7 +104,8 @@ public class BackupsTest {
 
         harness.setManagedByExternal(true);
         String slot = ext.makeBackup("mcdr-test");
-        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        harness.executeCommand(op, "/backup restore " + slot);
+        harness.executeCommand(op, "/backup confirm");
         assertFalse(harness.isShutdownRequested());
         assertTrue(op.plainMessages().get(0).contains("MCDReforged"));
         assertTrue(op.plainMessages().get(0).contains(slot + ".zip"));
@@ -199,7 +201,8 @@ public class BackupsTest {
         byte[] data = Files.readAllBytes(zip);
         data[30 + "level.dat".length()] ^= 1;
         Files.write(zip, data);
-        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        harness.executeCommand(op, "/backup restore " + slot);
+        harness.executeCommand(op, "/backup confirm");
         assertFalse(harness.isShutdownRequested());
         assertNull(harness.lastStagedRestoreArchive());
         assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("verification failed"));
@@ -210,9 +213,11 @@ public class BackupsTest {
     public void stagedSlotSurvivesDeleteAndBackupRequests() throws Exception {
         assertTrue(harness.setRule("backupMaxSlots", "1"));
         String slot = ext.makeBackup("");
-        harness.executeCommand(op, "/backup restore " + slot + " confirm");
+        harness.executeCommand(op, "/backup restore " + slot);
+        harness.executeCommand(op, "/backup confirm");
         harness.executeCommand(op, "/backup make");
         harness.executeCommand(op, "/backup delete " + slot);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(Files.isRegularFile(harness.lastStagedRestoreArchive()));
         assertEquals(java.util.Collections.singletonList(slot), ext.listSlotNames());
     }
@@ -247,7 +252,8 @@ public class BackupsTest {
                 zip.closeEntry();
             }
         }
-        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        harness.executeCommand(op, "/backup restore " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertFalse(harness.isShutdownRequested());
         assertNull(harness.lastStagedRestoreArchive());
         assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("verification failed"));
@@ -265,10 +271,12 @@ public class BackupsTest {
         for (String name : new String[]{"notes", "slot-20000101-000000"}) {
             Path note = Files.createFile(slots.resolve(name + ".txt"));
             harness.executeCommand(op, "/backup delete " + name);
+            harness.executeCommand(op, "/backup confirm");
             assertTrue(Files.exists(note));
         }
         String slot = ext.makeBackup("remove me");
         harness.executeCommand(op, "/backup delete " + slot);
+        harness.executeCommand(op, "/backup confirm");
         assertFalse(Files.exists(slots.resolve(slot + ".zip")));
         assertFalse(Files.exists(slots.resolve(slot + ".txt")));
     }
@@ -348,6 +356,7 @@ public class BackupsTest {
         String id = ext.makeBackup("");
         Path directory = Files.createDirectory(slots.resolve(id + ".txt"));
         harness.executeCommand(op, "/backup delete " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(Files.isDirectory(directory));
         assertTrue(ext.listSlotNames().isEmpty());
     }
@@ -359,7 +368,8 @@ public class BackupsTest {
         try (ZipFile zip = new ZipFile(slots.resolve(id + ".zip").toFile())) {
             assertTrue(zip.getEntry("data/empty/").isDirectory());
         }
-        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        harness.executeCommand(op, "/backup restore " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(harness.isShutdownRequested());
     }
 
@@ -586,10 +596,12 @@ public class BackupsTest {
                 slots.getParent().resolve("slots.lock"), java.nio.file.StandardOpenOption.WRITE);
              java.nio.channels.FileLock lock = channel.lock()) {
             harness.executeCommand(op, "/backup delete " + id);
+            harness.executeCommand(op, "/backup confirm");
             assertTrue(Files.exists(slots.resolve(id + ".zip")));
             assertTrue(Files.exists(slots.resolve(id + ".txt")));
         }
         harness.executeCommand(op, "/backup delete " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(ext.listSlotNames().isEmpty());
     }
 
@@ -599,11 +611,13 @@ public class BackupsTest {
         try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
                 slots.getParent().resolve("slots.lock"), java.nio.file.StandardOpenOption.WRITE);
              java.nio.channels.FileLock lock = channel.lock()) {
-            harness.executeCommand(op, "/backup restore " + id + " confirm");
+            harness.executeCommand(op, "/backup restore " + id);
+            harness.executeCommand(op, "/backup confirm");
             assertFalse(harness.isShutdownRequested());
             assertNull(harness.lastStagedRestoreArchive());
         }
-        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        harness.executeCommand(op, "/backup restore " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(harness.isShutdownRequested());
     }
 
@@ -613,12 +627,15 @@ public class BackupsTest {
         BackupsExtension other = new BackupsExtension();
         MockServerHarness second = new MockServerHarness(root);
         second.loadExtension(other, metadata());
-        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        harness.executeCommand(op, "/backup restore " + id);
+        harness.executeCommand(op, "/backup confirm");
         assertTrue(harness.isShutdownRequested());
         second.executeCommand(op, "/backup delete " + id);
+        second.executeCommand(op, "/backup confirm");
         assertTrue(Files.isRegularFile(harness.lastStagedRestoreArchive()));
         harness.shutdownExtension(ext);
         second.executeCommand(op, "/backup delete " + id);
+        second.executeCommand(op, "/backup confirm");
         assertFalse(Files.exists(slots.resolve(id + ".zip")));
     }
 
@@ -654,8 +671,161 @@ public class BackupsTest {
         harness.executeCommand(op, link.clickValue());
         assertTrue(op.plainMessages().get(3).contains("Slot 2  #Backup De Prueba"));
         assertFalse(harness.isShutdownRequested());
-        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        TextComponent confirm = op.messages().get(4).siblings().get(0);
+        assertEquals(TextComponent.ClickAction.SUGGEST_COMMAND, confirm.clickAction());
+        assertTrue(confirm.clickValue().startsWith("/backup confirm "));
+        harness.executeCommand(op, confirm.clickValue());
         assertTrue(op.plainMessages().get(5).contains("Slot 2  #Backup De Prueba"));
         assertEquals(slots.resolve(id + ".zip"), harness.lastStagedRestoreArchive());
+    }
+
+    @Test
+    public void restoreCompletionShowsCommentAndStillRequiresConfirmation() throws Exception {
+        String id = ext.makeBackup("#Backup De Prueba");
+        String suggestion = id + "#Backup_De_Prueba";
+        assertEquals(java.util.Collections.singletonList(suggestion),
+                harness.completeCommand(op, "backup", "restore", ""));
+        assertEquals(java.util.Collections.singletonList("confirm"),
+                harness.completeCommand(op, "backup", "conf"));
+        harness.executeCommand(op, "/backup restore " + suggestion);
+        assertFalse(harness.isShutdownRequested());
+        assertTrue(op.plainMessages().get(1).contains("#Backup De Prueba"));
+        harness.executeCommand(op, "/backup confirm");
+        assertEquals(slots.resolve(id + ".zip"), harness.lastStagedRestoreArchive());
+    }
+
+    @Test
+    public void deleteCompletionKeepsSlotIdentityAndHandlesMissingComments() throws Exception {
+        String id = ext.makeBackup("First backup");
+        String suggestion = id + "#First_backup";
+        String other = ext.makeBackup("");
+        assertTrue(harness.completeCommand(op, "backup", "delete", "").contains(other));
+        assertEquals(java.util.Collections.singletonList(suggestion),
+                harness.completeCommand(op, "backup", "delete", id + "#Fir"));
+        assertFalse(harness.completeCommand(op, "backup", "info", "").contains(suggestion));
+        harness.executeCommand(op, "/backup delete " + suggestion);
+        assertTrue(Files.exists(slots.resolve(id + ".zip")));
+        TextComponent confirm = op.messages().get(2).siblings().get(0);
+        assertEquals(TextComponent.ClickAction.SUGGEST_COMMAND, confirm.clickAction());
+        assertTrue(confirm.clickValue().startsWith("/backup confirm "));
+        harness.executeCommand(op, confirm.clickValue());
+        assertEquals(java.util.Collections.singletonList(other), ext.listSlotNames());
+        assertFalse(Files.exists(slots.resolve(id + ".txt")));
+    }
+
+    @Test
+    public void confirmationIsPrivateAndSingleUse() throws Exception {
+        String id = ext.makeBackup("keep");
+        TestCommandSender other = TestCommandSender.player("OtherAdmin", 2);
+        harness.executeCommand(op, "/backup delete " + id);
+        harness.executeCommand(other, "/backup confirm");
+        assertTrue(other.plainMessages().get(0).contains("No pending request"));
+        assertTrue(Files.exists(slots.resolve(id + ".zip")));
+        harness.executeCommand(op, "/backup confirm");
+        assertFalse(Files.exists(slots.resolve(id + ".zip")));
+        harness.executeCommand(op, "/backup confirm");
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("No pending request"));
+    }
+
+    @Test
+    public void newRequestReplacesPreviousActionAndRejectsChangedArchive() throws Exception {
+        String first = ext.makeBackup("one");
+        String second = ext.makeBackup("two");
+        harness.executeCommand(op, "/backup restore " + first);
+        harness.executeCommand(op, "/backup delete " + second);
+        Files.write(slots.resolve(second + ".zip"), new byte[]{1});
+        harness.executeCommand(op, "/backup confirm");
+        assertFalse(harness.isShutdownRequested());
+        assertEquals(2, ext.listSlotNames().size());
+        assertTrue(op.plainMessages().get(op.plainMessages().size() - 1).contains("changed"));
+    }
+
+    @Test
+    public void inlineConfirmationCannotBypassPrompt() throws Exception {
+        String id = ext.makeBackup("");
+        harness.executeCommand(op, "/backup restore " + id + " confirm");
+        harness.executeCommand(op, "/backup delete " + id + " confirm");
+        assertFalse(harness.isShutdownRequested());
+        assertTrue(Files.exists(slots.resolve(id + ".zip")));
+    }
+
+    @Test
+    public void oldClickCannotConfirmOrConsumeNewerRequest() throws Exception {
+        String first = ext.makeBackup("first");
+        String second = ext.makeBackup("second");
+        harness.executeCommand(op, "/backup restore " + first);
+        String oldClick = op.messages().get(2).siblings().get(0).clickValue();
+        harness.executeCommand(op, "/backup delete " + second);
+        String current = op.messages().get(5).siblings().get(0).clickValue();
+        harness.executeCommand(op, oldClick);
+        assertEquals(2, ext.listSlotNames().size());
+        assertFalse(harness.isShutdownRequested());
+        harness.executeCommand(op, current);
+        assertEquals(java.util.Collections.singletonList(first), ext.listSlotNames());
+    }
+
+    @Test
+    public void openingRestoreMenuCancelsDeletion() throws Exception {
+        String id = ext.makeBackup("");
+        harness.executeCommand(op, "/backup delete " + id);
+        harness.executeCommand(op, "/backup restore");
+        harness.executeCommand(op, "/backup confirm");
+        assertTrue(Files.exists(slots.resolve(id + ".zip")));
+    }
+
+    @Test
+    public void suggestionsMatchListOrder() throws Exception {
+        String first = ext.makeBackup("first");
+        String second = ext.makeBackup("second");
+        for (String command : new String[]{"delete", "restore"}) {
+            assertEquals(java.util.Arrays.asList(second + "#second", first + "#first"),
+                    harness.completeCommand(op, "backup", command, ""));
+        }
+    }
+
+    @Test
+    public void failedPromptDoesNotAuthorizeDeletion() throws Exception {
+        String id = ext.makeBackup("");
+        Class<dev.mccextensions.api.command.CommandSender> type = dev.mccextensions.api.command.CommandSender.class;
+        dev.mccextensions.api.command.CommandSender disconnected = type.cast(java.lang.reflect.Proxy.newProxyInstance(
+                type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> {
+                    if (method.getName().equals("sendMessage")) throw new IllegalStateException("Disconnected");
+                    return method.invoke(op, args);
+                }));
+        try {
+            harness.executeCommand(disconnected, "/backup delete " + id);
+        } catch (IllegalStateException expected) {
+            assertEquals("Disconnected", expected.getMessage());
+        }
+        harness.executeCommand(op, "/backup confirm");
+        assertTrue(Files.exists(slots.resolve(id + ".zip")));
+    }
+
+    @Test
+    public void sameLengthChangeWithPreservedTimestampCancelsDeletion() throws Exception {
+        String id = ext.makeBackup("original");
+        Path zip = slots.resolve(id + ".zip");
+        java.nio.file.attribute.FileTime time = java.nio.file.attribute.FileTime.fromMillis(1700000000000L);
+        Files.setLastModifiedTime(zip, time);
+        harness.executeCommand(op, "/backup delete " + id);
+        byte[] bytes = Files.readAllBytes(zip);
+        bytes[10] ^= 1;
+        Files.write(zip, bytes);
+        Files.setLastModifiedTime(zip, time);
+        harness.executeCommand(op, "/backup confirm");
+        assertTrue(Files.exists(zip));
+        assertTrue(op.plainMessages().get(3).contains("changed"));
+    }
+
+    @Test
+    public void changedCommentCancelsRestoreAndDeletion() throws Exception {
+        for (String command : new String[]{"restore", "delete"}) {
+            String id = ext.makeBackup("before");
+            harness.executeCommand(op, "/backup " + command + " " + id);
+            Files.write(slots.resolve(id + ".txt"), "after".getBytes(StandardCharsets.UTF_8));
+            harness.executeCommand(op, "/backup confirm");
+            assertFalse(harness.isShutdownRequested());
+            assertTrue(Files.exists(slots.resolve(id + ".zip")));
+        }
     }
 }

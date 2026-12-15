@@ -18,15 +18,18 @@ import dev.mccextensions.api.rule.ValidationResult;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.regex.Pattern;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -34,10 +37,15 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
@@ -54,9 +62,40 @@ public final class BackupsExtension implements Extension {
     private static final DateTimeFormatter SLOT_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
 
+    private final Map<String, PendingAction> pending = new HashMap<>();
+
+    private static final class PendingAction {
+        final String token = UUID.randomUUID().toString();
+        final String id;
+        final boolean restore;
+        final BasicFileAttributes archive;
+        final String comment;
+        byte[] digest;
+        long requested = System.nanoTime();
+
+        PendingAction(String id, boolean restore, Path zip, String comment) throws IOException {
+            this.comment = comment;
+            this.id = id;
+            this.restore = restore;
+            this.archive = Files.readAttributes(zip, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        }
+
+        boolean expired() {
+            return digest != null && System.nanoTime() - requested >= TimeUnit.SECONDS.toNanos(60);
+        }
+
+        boolean matches(Path zip) throws IOException {
+            if (!isSlot(zip)) return false;
+            BasicFileAttributes current = Files.readAttributes(zip, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return archive.isRegularFile() && current.isRegularFile()
+                    && Objects.equals(archive.fileKey(), current.fileKey())
+                    && archive.size() == current.size() && archive.lastModifiedTime().equals(current.lastModifiedTime());
+        }
+    }
+
     private ExtensionContext ctx;
     private Path backupsDir;
-    private volatile FileChannel restoreLock;
+    private volatile FileChannel actionLock;
     private volatile Path worldDirectory;
     private volatile String levelName = "world";
     private int elapsedTicks;
@@ -111,30 +150,49 @@ public final class BackupsExtension implements Extension {
         });
 
         ctx.commands().register(CommandSpec.builder("backup")
-                .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore [slot] [confirm]>")
+                .usage("/backup <make [comment]|list|info <slot>|delete <slot>|restore [slot]|confirm>")
                 .requiredOpLevel(2)
                 .completer(c -> {
                     if (c.args().length <= 1) {
                         String p = c.args().length == 0 ? "" : c.args()[0];
-                        return CommandCompletions.matchingPrefix(p, "make", "list", "info", "delete", "restore");
+                        return CommandCompletions.matchingPrefix(p, "make", "list", "info", "delete", "restore", "confirm");
                     }
                     if (c.args().length == 2 && ("info".equalsIgnoreCase(c.args()[0])
                             || "delete".equalsIgnoreCase(c.args()[0])
                             || "restore".equalsIgnoreCase(c.args()[0]))) {
                         try {
-                            return CommandCompletions.matchingPrefix(c.args()[1], listSlotNames());
+                            String prefix = c.args()[1];
+                            if ("info".equalsIgnoreCase(c.args()[0])) {
+                                return CommandCompletions.matchingPrefix(prefix, listSlotNames());
+                            }
+                            List<String> suggestions = new ArrayList<>();
+                            for (String id : listSlotNames()) {
+                                if (!id.regionMatches(true, 0, prefix, 0, Math.min(id.length(), prefix.length()))) continue;
+                                String comment = readComment(id);
+                                if (comment == null || comment.isEmpty()) {
+                                    suggestions.add(id);
+                                } else {
+                                    String label = comment.replaceFirst("^#", "").replaceAll("[\\s\\p{Z}\\p{Cc}]+", "_");
+                                    suggestions.add(id + "#" + label.substring(0, label.offsetByCodePoints(0,
+                                            Math.min(80, label.codePointCount(0, label.length())))));
+                                }
+                            }
+                            suggestions.removeIf(value -> !value.regionMatches(true, 0, prefix, 0, prefix.length()));
+                            return suggestions;
                         } catch (UncheckedIOException failure) {
                             ctx.logger().warning("Cannot list backup slots: " + failure.getMessage());
                             return Collections.emptyList();
                         }
                     }
-                    if (c.args().length == 3 && "restore".equalsIgnoreCase(c.args()[0])) {
-                        return CommandCompletions.matchingPrefix(c.args()[2], "confirm");
-                    }
                     return Collections.emptyList();
                 })
                 .executor(c -> {
+                    if (c.args().length >= 1 && c.args().length <= 2 && "confirm".equalsIgnoreCase(c.args()[0])) {
+                        confirm(c.sender(), c.args().length == 2 ? c.args()[1] : null);
+                        return;
+                    }
                     boolean restoreMenu = c.args().length == 1 && "restore".equalsIgnoreCase(c.args()[0]);
+                    if (restoreMenu) pending.remove(senderKey(c.sender()));
                     if (restoreMenu || c.args().length == 0 || "list".equalsIgnoreCase(c.args()[0])) {
                         List<String> slots;
                         try {
@@ -152,7 +210,7 @@ public final class BackupsExtension implements Extension {
                             for (int i = 0; i < slots.size(); i++) {
                                 String id = slots.get(i);
                                 String command = "/backup " + (restoreMenu ? "restore " : "info ") + id;
-                                c.sender().sendMessage(slotLabel(i + 1, id)
+                                c.sender().sendMessage(slotLabel(i + 1, readComment(id))
                                         .appendClickable("  " + id, Color.GRAY, command,
                                                 TextComponent.ClickAction.SUGGEST_COMMAND, command).build());
                             }
@@ -160,8 +218,13 @@ public final class BackupsExtension implements Extension {
                         return;
                     }
                     String sub = c.args()[0];
-                    if (c.args().length >= 2 && ("delete".equalsIgnoreCase(sub) || "info".equalsIgnoreCase(sub)
-                            || "restore".equalsIgnoreCase(sub)) && !SLOT.matcher(c.args()[1]).matches()) {
+                    String id = c.args().length >= 2 ? c.args()[1] : "";
+                    boolean usesSuggestion = "delete".equalsIgnoreCase(sub) || "restore".equalsIgnoreCase(sub);
+                    if (usesSuggestion) pending.remove(senderKey(c.sender()));
+                    int separator = id.indexOf('#');
+                    if (usesSuggestion && separator >= 0) id = id.substring(0, separator);
+                    if (c.args().length >= 2 && (usesSuggestion || "info".equalsIgnoreCase(sub))
+                            && !SLOT.matcher(id).matches()) {
                         c.sender().sendMessage(notice("Invalid slot name.", Color.RED));
                         return;
                     }
@@ -186,54 +249,35 @@ public final class BackupsExtension implements Extension {
                             c.sender().sendMessage(notice("Backup failed. Check the server log.", Color.RED));
                         }
                     } else if ("info".equalsIgnoreCase(sub) && c.args().length >= 2) {
-                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
+                        Path zip = backupsDir.resolve(id + ".zip");
                         if (!isSlot(zip)) {
-                            c.sender().sendMessage(notice("Unknown slot: " + c.args()[1], Color.RED));
+                            c.sender().sendMessage(notice("Unknown slot: " + id, Color.RED));
                             return;
                         }
                         c.sender().sendMessage(header().append("Backup info", Color.WHITE).build());
-                        c.sender().sendMessage(slotDetails(c.args()[1])
+                        c.sender().sendMessage(slotDetails(id)
                                 .append("  |  ", Color.DARK_GRAY).append(formatSize(Files.size(zip)), Color.GREEN).build());
-                    } else if ("delete".equalsIgnoreCase(sub) && c.args().length >= 2) {
-                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
+                    } else if (usesSuggestion && c.args().length == 2) {
+                        Path zip = backupsDir.resolve(id + ".zip");
+                        if (!isSlot(zip)) {
+                            c.sender().sendMessage(notice("Unknown slot: " + id, Color.RED));
+                            return;
+                        }
                         if (busy.get()) {
                             c.sender().sendMessage(notice("Backup or restore in progress.", Color.YELLOW));
                             return;
                         }
-                        try (FileChannel lock = lockSlots()) {
-                            boolean deleted = isSlot(zip) && Files.deleteIfExists(zip);
-                            if (deleted) deleteComment(c.args()[1]);
-                            c.sender().sendMessage(deleted ? notice("Deleted slot " + c.args()[1], Color.GREEN)
-                                    : notice("Slot not found: " + c.args()[1], Color.RED));
-                        } catch (IOException | OverlappingFileLockException failure) {
-                            ctx.logger().warning("Cannot delete " + zip + ": " + failure);
-                            c.sender().sendMessage(notice("Could not complete deletion. Check the server log.", Color.RED));
-                        }
-                    } else if ("restore".equalsIgnoreCase(sub) && c.args().length >= 2) {
-                        Path zip = backupsDir.resolve(c.args()[1] + ".zip");
-                        if (!isSlot(zip)) {
-                            c.sender().sendMessage(notice("Unknown slot: " + c.args()[1], Color.RED));
-                            return;
-                        }
-                        String id = c.args()[1];
-                        if (ctx.lifecycle().isManagedByExternalSupervisor()) {
+                        boolean restore = "restore".equalsIgnoreCase(sub);
+                        if (restore && ctx.lifecycle().isManagedByExternalSupervisor()) {
                             c.sender().sendMessage(notice("Live restore is disabled under MCDReforged. Use " + zip.getFileName(), Color.YELLOW));
                             c.sender().sendMessage(slotDetails(id).build());
                             c.sender().sendMessage(notice("Stop the server and disable automatic restarts. Extract the ZIP into an empty directory and verify level.dat.", Color.GRAY));
                             c.sender().sendMessage(notice("Move the old world aside and rename the extracted directory to " + levelName + " before starting.", Color.GRAY));
                             return;
                         }
-                        if (c.args().length != 3 || !"confirm".equalsIgnoreCase(c.args()[2])) {
-                            String command = "/backup restore " + id + " confirm";
-                            c.sender().sendMessage(notice("Restore will restart the server.", Color.YELLOW));
-                            c.sender().sendMessage(slotDetails(id).build());
-                            c.sender().sendMessage(TextBuilder.create().appendClickable("  " + command, Color.YELLOW,
-                                    "Suggest confirmation command", TextComponent.ClickAction.SUGGEST_COMMAND, command).build());
-                            return;
-                        }
-                        restore(zip, id, c.sender());
+                        prepareAction(c.sender(), id, restore, zip);
                     } else {
-                        c.sender().sendMessage(notice("Usage: /backup <make | list | info | delete | restore>", Color.YELLOW));
+                        c.sender().sendMessage(notice("Usage: /backup <make | list | info | delete | restore | confirm>", Color.YELLOW));
                     }
                 })
                 .build());
@@ -256,24 +300,25 @@ public final class BackupsExtension implements Extension {
 
     private TextBuilder slotDetails(String id) {
         int number = listSlotNames().indexOf(id) + 1;
-        return slotLabel(number, id).append("  " + id, Color.GRAY);
+        return slotLabel(number, readComment(id)).append("  " + id, Color.GRAY);
     }
 
-    private TextBuilder slotLabel(int number, String id) {
+    private TextBuilder slotLabel(int number, String comment) {
         TextBuilder label = TextBuilder.create().append(number > 0 ? "  Slot " + number : "  Slot", Color.AQUA);
+        if (comment == null) return label.append("  Comment unavailable", Color.RED);
+        if (comment.isEmpty()) return label.append("  No comment", Color.GRAY);
+        return label.append("  " + (comment.startsWith("#") ? comment : "#" + comment), Color.YELLOW);
+    }
+
+    private String readComment(String id) {
         Path file = backupsDir.resolve(id + ".txt");
-        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                String comment = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
-                if (!comment.isEmpty()) {
-                    return label.append("  " + (comment.startsWith("#") ? comment : "#" + comment), Color.YELLOW);
-                }
-            } catch (IOException failure) {
-                ctx.logger().warning("Cannot read backup comment: " + failure);
-                return label.append("  Comment unavailable", Color.RED);
-            }
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "";
+        try {
+            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
+        } catch (IOException failure) {
+            ctx.logger().warning("Cannot read backup comment: " + failure);
+            return null;
         }
-        return label.append("  No comment", Color.GRAY);
     }
 
     @Override
@@ -282,39 +327,127 @@ public final class BackupsExtension implements Extension {
         this.worldDirectory = context.worldDirectory().toAbsolutePath().normalize();
     }
 
-    private void restore(Path zip, String id, CommandSender sender) {
+    private static String senderKey(CommandSender sender) {
+        return sender.isPlayer() && sender.playerUuid() != null
+                ? "player:" + sender.playerUuid() : sender.isPlayer() + ":" + sender.name();
+    }
+
+    private static byte[] fingerprint(Path zip) throws IOException {
+        try (InputStream in = Files.newInputStream(zip, LinkOption.NOFOLLOW_LINKS)) {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = in.read(buffer)) != -1) hash.update(buffer, 0, count);
+            return hash.digest();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private void prepareAction(CommandSender sender, String id, boolean restore, Path zip) throws IOException {
+        String key = senderKey(sender);
+        String comment = readComment(id);
+        if (comment == null) {
+            sender.sendMessage(notice("Cannot read the backup comment. Try again.", Color.RED));
+            return;
+        }
+        PendingAction action = new PendingAction(id, restore, zip, comment);
+        pending.values().removeIf(PendingAction::expired);
+        pending.put(key, action);
+        ctx.scheduler().runAsync(() -> {
+            try {
+                byte[] digest = fingerprint(zip);
+                ctx.server().runOnMainThread(() -> {
+                    if (pending.get(key) != action) return;
+                    pending.remove(key);
+                    sender.sendMessage(notice(restore ? "Restore will restart the server."
+                            : "Delete this backup permanently?", restore ? Color.YELLOW : Color.RED));
+                    int number = listSlotNames().indexOf(id) + 1;
+                    sender.sendMessage(slotLabel(number, comment).append("  " + id, Color.GRAY).build());
+                    sender.sendMessage(TextBuilder.create().appendClickable("  /backup confirm", Color.GREEN,
+                            "Click to fill in the command, then press Enter", TextComponent.ClickAction.SUGGEST_COMMAND,
+                            "/backup confirm " + action.token).append("  (expires in 60 seconds)", Color.GRAY).build());
+                    action.requested = System.nanoTime();
+                    action.digest = digest;
+                    pending.put(key, action);
+                });
+            } catch (IOException failure) {
+                ctx.logger().warning("Cannot read " + zip + ": " + failure);
+                ctx.server().runOnMainThread(() -> {
+                    if (pending.remove(key, action)) sender.sendMessage(notice("Cannot read the backup.", Color.RED));
+                });
+            }
+        });
+    }
+
+    private void confirm(CommandSender sender, String token) {
+        String key = senderKey(sender);
+        PendingAction action = pending.get(key);
+        if (action != null && token != null && !action.token.equals(token)) {
+            sender.sendMessage(notice("That prompt is out of date. Use the latest prompt.", Color.YELLOW));
+            return;
+        }
+        if (action != null && action.digest == null) {
+            sender.sendMessage(notice("Wait for the confirmation prompt.", Color.YELLOW));
+            return;
+        }
+        pending.remove(key);
+        if (action == null || action.expired()) {
+            sender.sendMessage(notice("No pending request. Select a backup to restore or delete first.", Color.YELLOW));
+            return;
+        }
         if (!busy.compareAndSet(false, true)) {
             sender.sendMessage(notice("Backup or restore in progress.", Color.YELLOW));
             return;
         }
+        String id = action.id;
+        Path zip = backupsDir.resolve(id + ".zip");
         try {
-            restoreLock = lockSlots();
-            sender.sendMessage(slotDetails(id)
-                    .append("  Verifying...", Color.YELLOW).build());
+            actionLock = lockSlots();
+            if (action.restore) {
+                sender.sendMessage(slotDetails(id).append("  Verifying...", Color.YELLOW).build());
+            }
             ctx.scheduler().runAsync(() -> {
                 try {
-                    verifyArchive(zip);
-                    ctx.server().runOnMainThread(() -> stageRestore(zip, sender));
+                    if (!action.matches(zip) || !MessageDigest.isEqual(action.digest, fingerprint(zip))
+                            || !action.matches(zip) || !action.comment.equals(readComment(id))) {
+                        releaseActionLock();
+                        ctx.server().runOnMainThread(() -> sender.sendMessage(
+                                notice("Backup changed or disappeared. Select it again.", Color.RED)));
+                        return;
+                    }
+                    if (action.restore) {
+                        verifyArchive(zip);
+                        ctx.server().runOnMainThread(() -> stageRestore(zip, sender));
+                    } else {
+                        if (actionLock == null) return;
+                        Files.delete(zip);
+                        deleteComment(id);
+                        releaseActionLock();
+                        ctx.server().runOnMainThread(() -> sender.sendMessage(notice("Deleted slot " + id, Color.GREEN)));
+                    }
                 } catch (IOException | RuntimeException failure) {
-                    releaseRestoreLock();
-                    ctx.logger().warning("Cannot restore " + zip + ": " + failure);
-                    ctx.server().runOnMainThread(() ->
-                            sender.sendMessage(notice("Archive verification failed. Restore cancelled.", Color.RED)));
+                    releaseActionLock();
+                    ctx.logger().warning("Cannot complete backup request for " + zip + ": " + failure);
+                    String message = action.restore ? "Archive verification failed. Restore cancelled."
+                            : "Cannot complete deletion. Check the server log.";
+                    ctx.server().runOnMainThread(() -> sender.sendMessage(notice(message, Color.RED)));
                 }
             });
         } catch (IOException | RuntimeException failure) {
-            releaseRestoreLock();
-            ctx.logger().warning("Cannot start restore: " + failure);
-            sender.sendMessage(notice("Cannot start restore. Check the server log.", Color.RED));
+            releaseActionLock();
+            String message = action.restore ? "Cannot start restore" : "Cannot complete deletion";
+            ctx.logger().warning(message + ": " + failure);
+            sender.sendMessage(notice(message + ". Check the server log.", Color.RED));
         }
     }
 
     private void stageRestore(Path zip, CommandSender sender) {
-        if (restoreLock == null) return;
+        if (actionLock == null) return;
         try {
             ctx.lifecycle().requestStagedRestore(zip, levelName, true);
         } catch (RuntimeException failure) {
-            releaseRestoreLock();
+            releaseActionLock();
             ctx.logger().warning("Cannot stage restore: " + failure);
             sender.sendMessage(notice("Could not stage restore.", Color.RED));
             return;
@@ -325,16 +458,17 @@ public final class BackupsExtension implements Extension {
 
     @Override
     public void onShutdown(ShutdownContext context) {
-        if (restoreLock != null) releaseRestoreLock();
+        pending.clear();
+        if (actionLock != null) releaseActionLock();
     }
 
-    private void releaseRestoreLock() {
-        FileChannel lock = restoreLock;
-        restoreLock = null;
+    private void releaseActionLock() {
+        FileChannel lock = actionLock;
+        actionLock = null;
         try {
             if (lock != null) lock.close();
         } catch (IOException failure) {
-            ctx.logger().warning("Cannot release restore lock: " + failure);
+            ctx.logger().warning("Cannot release action lock: " + failure);
         } finally {
             busy.set(false);
         }
