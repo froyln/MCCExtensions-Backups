@@ -16,6 +16,8 @@ import dev.mccextensions.api.rule.RuleDefinition;
 import dev.mccextensions.api.rule.RuleHandle;
 import dev.mccextensions.api.rule.ValidationResult;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,6 +29,8 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
+import java.nio.file.FileVisitResult;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -42,6 +46,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ExecutionException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -62,6 +71,7 @@ public final class BackupsExtension implements Extension {
     private static final DateTimeFormatter SLOT_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
 
+    private final Map<String, byte[]> verifiedSlots = new HashMap<>();
     private final Map<String, PendingAction> pending = new HashMap<>();
 
     private static final class PendingAction {
@@ -332,15 +342,21 @@ public final class BackupsExtension implements Extension {
                 ? "player:" + sender.playerUuid() : sender.isPlayer() + ":" + sender.name();
     }
 
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
     private static byte[] fingerprint(Path zip) throws IOException {
         try (InputStream in = Files.newInputStream(zip, LinkOption.NOFOLLOW_LINKS)) {
-            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            MessageDigest hash = sha256();
             byte[] buffer = new byte[65536];
             int count;
             while ((count = in.read(buffer)) != -1) hash.update(buffer, 0, count);
             return hash.digest();
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
         }
     }
 
@@ -487,7 +503,7 @@ public final class BackupsExtension implements Extension {
     private void verifyArchive(Path path) throws IOException {
         if (worldDirectory == null) throw new IOException("World directory unavailable");
         try (ZipFile archive = new ZipFile(path.toFile());
-             ZipInputStream stream = new ZipInputStream(Files.newInputStream(path))) {
+             ZipInputStream stream = new ZipInputStream(new BufferedInputStream(Files.newInputStream(path), 65536))) {
             Set<String> names = new HashSet<>();
             Set<String> directories = new HashSet<>();
             ZipEntry entry;
@@ -595,27 +611,35 @@ public final class BackupsExtension implements Extension {
                 ctx.messages().broadcast(notice("The server is saving a backup...", Color.YELLOW), "backups");
             }
             ctx.worldSave().withConsistentSnapshot(world -> {
-                try (Stream<Path> files = Files.walk(world)) {
-                    for (Path file : (Iterable<Path>) files::iterator) {
-                        if (file.equals(world.resolve("session.lock"))) {
-                            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                                throw new IOException("Expected a regular session.lock file");
-                            }
-                            continue;
+                Path lockFile = world.resolve("session.lock");
+                Files.walkFileTree(world, new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                        if (!dir.equals(world)) copy(dir, attrs);
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                        copy(file, attrs);
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    private void copy(Path file, BasicFileAttributes attrs) throws IOException {
+                        if (file.equals(lockFile)) {
+                            if (!attrs.isRegularFile()) throw new IOException("Expected a regular session.lock file");
+                            return;
                         }
                         if (file.getFileName().toString().contains("\\")) {
                             throw new IOException("Cannot preserve backslash in ZIP path: " + file);
                         }
-                        if (Files.isSymbolicLink(file)) {
-                            throw new IOException("Cannot snapshot symbolic link: " + file);
-                        }
-                        if (!Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)
-                                && !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                        if (attrs.isSymbolicLink()) throw new IOException("Cannot snapshot symbolic link: " + file);
+                        if (!attrs.isDirectory() && !attrs.isRegularFile()) {
                             throw new IOException("Cannot snapshot special file: " + file);
                         }
-                        if (!file.equals(world)) Files.copy(file, snapshot.resolve(world.relativize(file)));
+                        Files.copy(file, snapshot.resolve(world.relativize(file)));
                     }
-                }
+                });
                 Path level = snapshot.resolve("level.dat");
                 if (!Files.isRegularFile(level) || Files.size(level) == 0) {
                     throw new IOException("World requires a nonempty level.dat");
@@ -638,7 +662,9 @@ public final class BackupsExtension implements Extension {
     }
 
     private String writeArchive(Path snapshot, String comment, int limit) throws IOException {
-        String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), listSlotNames());
+        List<String> slots = listSlotNames();
+        verifiedSlots.keySet().retainAll(new HashSet<>(slots));
+        String slotId = nextSlot("slot-" + SLOT_FMT.format(Instant.now()), slots);
         while (Files.exists(backupsDir.resolve(slotId + ".txt"), LinkOption.NOFOLLOW_LINKS)
                 || Files.exists(backupsDir.resolve(slotId + ".zip"), LinkOption.NOFOLLOW_LINKS)
                 || Files.exists(backupsDir.resolve(slotId + ".zip.tmp"), LinkOption.NOFOLLOW_LINKS)) {
@@ -648,15 +674,17 @@ public final class BackupsExtension implements Extension {
         Path tmpZip = backupsDir.resolve(slotId + ".zip.tmp");
         Path note = backupsDir.resolve(slotId + ".txt");
         boolean createdNote = false;
+        Map<String, Future<byte[]>> checks = new HashMap<>();
         try {
             zipDirectory(snapshot, tmpZip);
-            verifyArchive(tmpZip);
+            byte[] digest = verifyNewArchive(tmpZip, slots, limit, checks);
             if (comment != null && !comment.trim().isEmpty()) {
                 Files.createFile(note);
                 createdNote = true;
                 Files.write(note, comment.trim().getBytes(StandardCharsets.UTF_8));
             }
             Files.move(tmpZip, targetZip);
+            verifiedSlots.put(slotId, digest);
         } catch (IOException failure) {
             if (createdNote) Files.deleteIfExists(note);
             throw failure;
@@ -664,7 +692,7 @@ public final class BackupsExtension implements Extension {
             Files.deleteIfExists(tmpZip);
         }
         try {
-            pruneOldSlots(slotId, limit);
+            pruneOldSlots(slotId, limit, checks);
         } catch (IOException | UncheckedIOException failure) {
             ctx.logger().warning("Created " + slotId + " but could not prune old backups: " + failure);
         }
@@ -719,7 +747,38 @@ public final class BackupsExtension implements Extension {
         if (Files.isRegularFile(note, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(note);
     }
 
-    private void pruneOldSlots(String published, int limit) throws IOException {
+    private byte[] verifyNewArchive(Path zip, List<String> slots, int limit,
+                                    Map<String, Future<byte[]>> checks) throws IOException {
+        List<Callable<byte[]>> tasks = new ArrayList<>();
+        tasks.add(() -> {
+            verifyArchive(zip);
+            return null;
+        });
+        tasks.add(() -> fingerprint(zip));
+        if (slots.size() >= limit) {
+            for (String slot : slots.subList(0, limit - 1)) {
+                tasks.add(() -> fingerprint(backupsDir.resolve(slot + ".zip")));
+            }
+        }
+
+        ExecutorService workers = Executors.newFixedThreadPool(Math.min(3, tasks.size()));
+        try {
+            List<Future<byte[]>> results = workers.invokeAll(tasks);
+            results.get(0).get();
+            for (int i = 2; i < results.size(); i++) checks.put(slots.get(i - 2), results.get(i));
+            return results.get(1).get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Backup verification interrupted", interrupted);
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof IOException) throw (IOException) failure.getCause();
+            throw new IOException("Backup verification failed", failure.getCause());
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private void pruneOldSlots(String published, int limit, Map<String, Future<byte[]>> checks) throws IOException {
         List<String> slots = listSlotNames();
         if (slots.size() <= limit || !slots.remove(published)) return;
         int verified = 1;
@@ -727,9 +786,17 @@ public final class BackupsExtension implements Extension {
             Path archive = backupsDir.resolve(slot + ".zip");
             if (verified < limit) {
                 try {
-                    verifyArchive(archive);
+                    Future<byte[]> check = checks.get(slot);
+                    byte[] digest = check == null ? fingerprint(archive) : check.get();
+                    if (!MessageDigest.isEqual(digest, verifiedSlots.get(slot))) {
+                        verifyArchive(archive);
+                        verifiedSlots.put(slot, digest);
+                    }
                     verified++;
-                } catch (IOException | IllegalArgumentException failure) {
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Retention interrupted", interrupted);
+                } catch (IOException | IllegalArgumentException | ExecutionException failure) {
                     ctx.logger().warning("Skipping unreadable slot " + slot + " during retention: " + failure);
                 }
             } else if (Files.deleteIfExists(archive)) {
@@ -739,7 +806,8 @@ public final class BackupsExtension implements Extension {
     }
 
     private static void zipDirectory(Path sourceDir, Path zipOut) throws IOException {
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipOut.toFile()));
+        try (FileOutputStream out = new FileOutputStream(zipOut.toFile());
+             ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(out, 65536));
              Stream<Path> walk = Files.walk(sourceDir)) {
             for (Path p : (Iterable<Path>) walk::iterator) {
                 if (p.equals(sourceDir)) continue;

@@ -828,4 +828,39 @@ public class BackupsTest {
             assertTrue(Files.exists(slots.resolve(id + ".zip")));
         }
     }
+
+    @Test
+    public void retentionRechecksChangedArchiveEvenWhenSizeAndTimestampMatch() throws Exception {
+        assertTrue(harness.setRule("backupMaxSlots", "2"));
+        String good = ext.makeBackup("keep");
+        Path damaged = slots.resolve(ext.makeBackup("damaged") + ".zip");
+        java.nio.file.attribute.FileTime original = Files.getLastModifiedTime(damaged);
+        byte[] bytes = Files.readAllBytes(damaged);
+        bytes[0] = 0;
+        Files.write(damaged, bytes);
+        Files.setLastModifiedTime(damaged, original);
+
+        String fresh = ext.makeBackup("fresh");
+        assertTrue(Files.isRegularFile(slots.resolve(good + ".zip")));
+        assertTrue(Files.isRegularFile(slots.resolve(fresh + ".zip")));
+    }
+
+    @Test
+    public void failedVerificationReleasesSlotLockForNextBackup() throws Exception {
+        String good = ext.makeBackup("original");
+        Path region = Files.createDirectory(level.getParent().resolve("region")).resolve("r.0.0.mca");
+        Files.write(region, new byte[]{1});
+        try {
+            ext.makeBackup("broken");
+            fail("Accepted truncated region");
+        } catch (java.util.concurrent.ExecutionException expected) {
+            assertTrue(expected.getCause() instanceof IOException);
+        }
+        Files.delete(region);
+        String next = ext.makeBackup("retry");
+        assertEquals(java.util.Arrays.asList(next, good), ext.listSlotNames());
+        try (java.util.stream.Stream<Path> files = Files.list(slots)) {
+            assertFalse(files.anyMatch(path -> path.toString().endsWith(".tmp")));
+        }
+    }
 }

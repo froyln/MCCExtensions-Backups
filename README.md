@@ -15,7 +15,7 @@
 - Consistent snapshots via `WorldSaveService` (main-thread player/chunk flush + `ThreadedFileIOBase` drain + off-thread ZIP)
 - Safe launcher-coordinated staged restore in standalone mode; explicit refusal + manual offline restore instructions under MCDReforged
 
-The server pauses while copying the flushed world. Compression runs asynchronously on that copy. Allow disk space for both the copy and ZIP.
+The server pauses while copying the flushed world. Compression runs asynchronously on that copy using the default ZIP compression level. After compression, up to three background workers verify the new archive and calculate SHA-256 checksums concurrently. Allow disk space for both the copy and ZIP.
 
 Automatic backups count 1,200 server ticks per minute. Set `backupAutoIntervalMinutes` to zero to disable them.
 
@@ -33,7 +33,7 @@ Backups and standalone restores require a gzip-compressed `level.dat` with a rea
 
 World and dimension `region` paths must be directories. Archives preserve empty directories. Backup and restore reject path components longer than 255 UTF-8 bytes. Restore also rejects destination paths longer than 4095 UTF-8 bytes. The snapshot skips only the world root’s `session.lock` file. A directory at that path blocks backup and restore. Special files such as named pipes, symbolic links and filenames containing literal backslashes stop the backup to prevent missing or renamed files. Existing slots stay intact if these checks fail.
 
-If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. Slot names with more than 32 suffix digits are ignored. New backups skip names occupied by orphaned comments or temporary files. When the slot limit is exceeded, retention reads older archives until it finds enough verified backups. Unreadable slots skipped during this check may leave the directory above the limit. If pruning fails after publication, the new slot remains available and the server logs a warning.
+If the clock moves backward, new slots reuse the latest timestamp with increasing numeric suffixes until the clock catches up. Slot names with more than 32 suffix digits are ignored. New backups skip names occupied by orphaned comments or temporary files. When the slot limit is exceeded, retention checks older archives until it finds enough verified backups. It reuses a previous validation only when the full ZIP still matches its in-memory SHA-256 checksum. New backups and restores always undergo full validation. Unreadable slots skipped during this check may leave the directory above the limit. If pruning fails after publication, the new slot remains available and the server logs a warning.
 
 At startup the extension locks the slot directory and removes abandoned numeric `.snapshot-*` directories and slot `.zip.tmp` files. Reserve these names for the extension. Active backups hold the same lock until cleanup finishes.
 
